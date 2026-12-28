@@ -10,12 +10,12 @@ import type { Level, State } from '../sim/types';
 import { boxSizeAt, heroSizeAt, isVoid, tileChar, tileSolid } from '../sim/world';
 import { doorTimer, fruitTimers, routeInfo, timeRatioAt } from './analysis';
 import { levelCamera, toScreen, toWorld, type Camera } from './camera';
+import { drawCosmos, makeCosmos, makeView, tickCosmos } from './cosmos';
 import { chainSegments, contours, type Region, type Segment } from './contours';
 import { makeParticles, refreshRatios, stepParticles, type Particle } from './particles';
 import { coordsAt, gridCell, HeroGridSolver, screenCoords, type SpaceGrid } from './grid';
 import { warpBox, warpDots, type Dots } from './objwarp';
 import { edgeMark, type EdgeMark } from './offscreen';
-import { makeSky, makeStarField, SKY_SIZE, SKY_TEXELS, STAR_SIZE, starAlphaAt } from './sky';
 import { bayer, ditherLevel, pixelArc, pixelLine, TILE_PX } from './pixel';
 import { newSlime, slimePose, stepSlime, type SlimeAnim } from './slime';
 import {
@@ -44,7 +44,10 @@ const COLOR_HERO_MARK = '#63e08a';
 const COLOR_RIFT = '#020308';
 const COLOR_RIFT_EDGE = '#5a6cb0';
 /** 별의 색 */
-const STAR_COLOR = [207, 216, 255];
+/** 하늘의 새 그림(아직 만들지 않은 장)을 만드는 데 한 프레임에 쓰는 시간 (ms). 넘으면 다음 프레임에 이어서 한다 */
+const SKY_BUDGET_MS = 2;
+/** 한 프레임에 하늘의 시계가 가는 시간의 한도 (초, 주인공의 시간). 되감기·건너뛰기로 시간이 튀어도 하늘은 튀지 않는다 */
+const SKY_DT_MAX = 0.25;
 /** 공간 격자선의 색 [r, g, b] 과 농도 (평소 / 정지 중). 선은 이 한 종류뿐이다 */
 const GRID_COLOR = [143, 240, 180], GRID_ALPHA = 0.14, GRID_ALPHA_PAUSED = 0.28;
 /** 레벨 시작 때 밝아지는 시간 (초) */
@@ -131,9 +134,14 @@ export class Renderer {
   private solver = new HeroGridSolver();
   /** 화면 픽셀마다의 격자 좌표 (U, V). 격자선과 배경의 하늘이 함께 쓴다 */
   private uv = new Float32Array(0);
-  /** 배경의 하늘 그림과 별 그림 (sky.ts) */
-  private sky = makeSky();
-  private starField = makeStarField();
+  /** 배경의 우주 (cosmos.ts): 깊이가 다른 겹의 천체들, 천체마다의 시계와 지금 모습을 합친 하늘 그림 */
+  private cosmos = makeCosmos();
+  private cosmosView = makeView(this.cosmos);
+  private skyRates = new Float32Array(this.cosmos.bodies.length);
+  /** 하늘의 시계를 마지막으로 보낸 때 (animT) */
+  private skyT = 0;
+  private skyImg: ImageData | null = null;
+  private skyPix = new Uint32Array(0);
   private skyCv: HTMLCanvasElement;
   private skyCtx: CanvasRenderingContext2D;
   /** 물체를 변환된 좌표로 그릴 때 쓰는 작업 캔버스와, 도트 그림에서 읽어 둔 도트 (그림이 바뀌지 않는 것만) */
@@ -474,7 +482,7 @@ export class Renderer {
     // 겹치는 순서 (아래 → 위): 배경(하늘, 공간 왜곡대로 변형) → 공간장(격자) → 시간장(색조 → 등고선) → 그 밖의 모든 것(벽·균열 → 블랙홀 → 물체 → 값·UI).
     // 두 장은 배경 바로 위, 다른 모든 요소의 아래에 있다. 바닥은 그리지 않는다(열린 공간): 장과 하늘이 그대로 보인다.
     this.updateCoords(state, cam);
-    this.drawSky();
+    this.drawSky(state, cam);
     this.drawGrid(cam, view.paused);
     this.drawTimeTint(state, cam);
 
@@ -693,42 +701,29 @@ export class Renderer {
   }
 
   /**
-   * 배경의 하늘 (sky.ts): 별, 성운, 은하, 행성. 화면 픽셀마다 그 자리의 격자 좌표 (U, V) 에 있는 하늘 텍셀을 그대로 가져온다(최근접).
+   * 배경의 우주 (cosmos.ts): 먼 성운·은하군, 별, 은하, 성운, 행성, 항성계. 화면 픽셀마다 그 자리의 격자 좌표 (U, V) 에 있는 하늘 도트를 그대로 가져온다(최근접).
    * 격자와 같은 좌표라, 하늘 그림은 격자 칸과 똑같이 눌리고 휜다: 밀도가 높은 곳에서는 1 / S 로 작아 보이고 평탄한 곳에서는 그림 그대로다.
-   * 하늘은 맨 아래의 배경이다: 화면 전체에 그리고, 격자·시간장·벽·물체가 모두 그 위에 온다. 별은 하늘 좌표에 고정된 자리에서 가끔 나타났다 사라진다.
+   * 천체는 저마다 자기 시계로 돈다(자전·공전·회전·반짝임). 그 시계는 주인공의 시간 dt 동안 dt × N(천체가 보이는 자리) / N(주인공 자리) 만큼 간다:
+   * 시간이 느린 곳의 천체는 느리게 돌고, 블랙홀 가까이에서는 거의 멈춘다. 정지(분석) 중에는 주인공의 시간이 가지 않으므로 하늘도 멈춘다.
+   * 하늘은 맨 아래의 배경이다: 화면 전체에 그리고, 격자·시간장·벽·물체가 모두 그 위에 온다.
    */
-  private drawSky() {
-    const { ctx, skyCtx, w, h, uv, sky, starField } = this;
-    if (this.skyCv.width !== w || this.skyCv.height !== h) {
+  private drawSky(state: State, cam: Camera) {
+    const { ctx, skyCtx, w, h, uv } = this;
+    if (this.skyCv.width !== w || this.skyCv.height !== h || !this.skyImg) {
       this.skyCv.width = w;
       this.skyCv.height = h;
+      this.skyImg = skyCtx.createImageData(w, h);
+      this.skyPix = new Uint32Array(this.skyImg.data.buffer);
     }
-    const img = skyCtx.createImageData(w, h);
-    const data = img.data;
-    const t = this.animT;
-    const n = w * h;
-    for (let q = 0, p = 0, k = 0; q < n; q++, p += 2, k += 4) {
-      const u = uv[p], v = uv[p + 1];
-      const tu = Math.floor(u * SKY_TEXELS), tv = Math.floor(v * SKY_TEXELS);
-      const si = ((tv & (SKY_SIZE - 1)) * SKY_SIZE + (tu & (SKY_SIZE - 1))) * 4;
-      if (sky[si + 3] > 0) {
-        data[k] = sky[si];
-        data[k + 1] = sky[si + 1];
-        data[k + 2] = sky[si + 2];
-        data[k + 3] = sky[si + 3];
-        continue;
-      }
-      // 별: 하늘 좌표에 고정된 자리에서 가끔 나타났다가 사라진다
-      const sk = ((tv & (STAR_SIZE - 1)) * STAR_SIZE + (tu & (STAR_SIZE - 1))) * 2;
-      if (starField[sk] === 0) continue;
-      const a = starAlphaAt(starField[sk], starField[sk + 1], t);
-      if (a === 0) continue;
-      data[k] = STAR_COLOR[0];
-      data[k + 1] = STAR_COLOR[1];
-      data[k + 2] = STAR_COLOR[2];
-      data[k + 3] = a;
-    }
-    skyCtx.putImageData(img, 0, 0);
+    const dt = Math.min(SKY_DT_MAX, Math.max(0, this.animT - this.skyT));
+    this.skyT = this.animT;
+    const lapse = (px: number, py: number) => {
+      const [wx, wy] = toWorld(cam, w, h, px + 0.5, py + 0.5);
+      return Math.max(0, lapseAt(state, wx, wy));
+    };
+    tickCosmos(this.cosmos, this.cosmosView, uv, w, h, lapse, Math.max(1e-3, lapseAt(state, state.hero.x, state.hero.y)), dt, this.skyRates, SKY_BUDGET_MS);
+    drawCosmos(this.cosmosView.tex, uv, w, h, this.skyPix);
+    skyCtx.putImageData(this.skyImg, 0, 0);
     ctx.drawImage(this.skyCv, 0, 0);
   }
 

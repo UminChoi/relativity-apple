@@ -249,7 +249,7 @@ describe('기준점을 고정하면 격자는 장에만 달려 있다 (주인공
 
 describe('렌더러', () => {
   const src = readFileSync(new URL('../src/render/renderer.ts', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
-  const body = src.slice(src.indexOf('private drawGrid('), src.indexOf('private drawHoles('));
+  const body = src.slice(src.indexOf('private drawGrid('), src.indexOf('private drawSky('));
 
   it('공간장은 격자 하나로만 그린다: 점 농도, 휘어짐을 키운 격자, 보조 격자선, 밀도 등고선 긋기가 없다', () => {
     expect(src).toMatch(/this\.drawGrid\(cam, view\.paused\)/);

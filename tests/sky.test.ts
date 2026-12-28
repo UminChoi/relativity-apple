@@ -5,10 +5,12 @@ import { describe, expect, it } from 'vitest';
 import { LEVELS } from '../src/levels/levels';
 import { coordsAt, gridCell, gridCoords, screenCoords, spaceGrid, spaceIsFlat } from '../src/render/grid';
 import { TILE_PX } from '../src/render/pixel';
-import { makeSky, makeStarField, SKY_CELL, SKY_SIZE, SKY_TEXELS, skyObjects, skyTexel, STAR_COUNT, STAR_FADE_STEPS, STAR_LIFE, STAR_PERIOD_MAX, STAR_PERIOD_MIN, STAR_SIZE, starAlphaAt, starOffset, starPeriod, starTexel } from '../src/render/sky';
+import { COSMOS_SIZE as SKY_SIZE, COSMOS_TEXELS as SKY_TEXELS } from '../src/render/cosmos';
 import { spaceAt } from '../src/sim/field';
 import { createState } from '../src/sim/sim';
 
+/** 하늘 좌표 → 하늘 그림의 텍셀 번호 (되풀이) */
+const skyTexel = (coord: number): number => Math.floor(coord * SKY_TEXELS) & (SKY_SIZE - 1);
 const level = (id: number) => createState(LEVELS.find((l) => l.id === id)!);
 const CURVED = [6, 12, 14, 15];
 const quantile = (sorted: number[], p: number) => sorted[Math.floor(p * (sorted.length - 1))];
@@ -136,113 +138,7 @@ describe('하늘의 좌표 변환', () => {
   });
 });
 
-describe('하늘 그림', () => {
-  const sky = makeSky();
-  it('언제나 같은 그림이고, 대부분 비어 있다 (과하지 않게)', () => {
-    expect(sky.length).toBe(SKY_SIZE * SKY_SIZE * 4);
-    expect(Array.from(makeSky().subarray(0, 4000))).toEqual(Array.from(sky.subarray(0, 4000)));
-    let filled = 0;
-    for (let k = 3; k < sky.length; k += 4) if (sky[k] > 0) filled++;
-    const part = filled / (SKY_SIZE * SKY_SIZE);
-    expect(part).toBeGreaterThan(0.01);
-    expect(part).toBeLessThan(0.08);
-  });
-
-  it('윤곽이 있는 요소가 네 종류 모두 있고, 칸마다 많아야 하나이며 칸 밖으로 나가지 않는다', () => {
-    const objs = skyObjects();
-    expect(new Set(objs.map((o) => o.kind))).toEqual(new Set(['galaxy', 'nebula', 'ringed', 'moon']));
-    const cells = new Set(objs.map((o) => `${Math.floor(o.x / SKY_CELL)},${Math.floor(o.y / SKY_CELL)}`));
-    expect(cells.size).toBe(objs.length);
-    const n = (SKY_SIZE / SKY_CELL) ** 2;
-    expect(objs.length).toBeGreaterThan(n * 0.15);
-    expect(objs.length).toBeLessThan(n * 0.45);
-    for (const o of objs) {
-      expect(Math.floor((o.x - o.r) / SKY_CELL)).toBe(Math.floor((o.x + o.r) / SKY_CELL));
-      expect(Math.floor((o.y - o.r) / SKY_CELL)).toBe(Math.floor((o.y + o.r) / SKY_CELL));
-      // 요소의 한가운데에는 그림이 있다
-      let any = false;
-      for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) if (sky[((o.y + dy) * SKY_SIZE + o.x + dx) * 4 + 3] > 0) any = true;
-      expect(any).toBe(true);
-    }
-  });
-
-  it('색 수가 적다 (픽셀 아트 팔레트)', () => {
-    const colors = new Set<number>();
-    for (let k = 0; k < sky.length; k += 4) if (sky[k + 3] > 0) colors.add((sky[k] << 16) | (sky[k + 1] << 8) | sky[k + 2]);
-    expect(colors.size).toBeLessThanOrEqual(24);
-  });
-
-  it('별은 아주 드물다: 그림 전체에 수십 개, 화면(21×12타일)에 한 번에 떠 있는 것은 열 개 안쪽', () => {
-    const f = makeStarField();
-    let texels = 0;
-    for (let k = 0; k < f.length; k += 2) if (f[k]) texels++;
-    expect(texels).toBeGreaterThanOrEqual(STAR_COUNT * 0.9);
-    expect(STAR_COUNT).toBeLessThanOrEqual(60);
-    const perScreen = (STAR_COUNT * (21 * 12)) / (STAR_SIZE / SKY_TEXELS) ** 2;
-    expect(perScreen * STAR_LIFE).toBeGreaterThan(1);
-    expect(perScreen * STAR_LIFE).toBeLessThan(10);
-    // 실제로 세어 본다: 여러 시각에 보이는 별(가운데 도트)의 수
-    const stars: [number, number][] = [];
-    for (let k = 0; k < f.length; k += 2) if (f[k] >= 2) stars.push([f[k], f[k + 1]]);
-    let most = 0, sum = 0, n = 0;
-    for (let t = 0; t < 300; t += 0.7) {
-      const visible = stars.filter(([lv, ph]) => starAlphaAt(lv, ph, t) > 0).length;
-      most = Math.max(most, visible);
-      sum += visible;
-      n++;
-    }
-    // 그림 전체(화면의 2.6배 넓이)에서 평균적으로 STAR_LIFE 만큼만 보인다
-    expect(sum / n / stars.length).toBeGreaterThan(STAR_LIFE * 0.7);
-    expect(sum / n / stars.length).toBeLessThan(STAR_LIFE * 1.3);
-    expect(most).toBeLessThan(stars.length * 0.7);
-  });
-
-  it('별은 하늘 좌표에 고정되어 있다 (돌지 않는다): 같은 자리는 언제나 같은 텍셀', () => {
-    expect(starTexel(3.26, 7.11)).toEqual([Math.floor(3.26 * SKY_TEXELS), Math.floor(7.11 * SKY_TEXELS)]);
-    expect(starTexel(3.26 + STAR_SIZE / SKY_TEXELS, 7.11)).toEqual(starTexel(3.26, 7.11)); // 되풀이
-  });
-
-  it('별의 수명 주기: 안 보이다가 서서히 밝아지고, 다시 서서히 어두워져 사라진다. 되풀이된다', () => {
-    expect(starAlphaAt(0, 0, 1)).toBe(0);
-    for (const phase of [0, 40, 133, 255]) {
-      const P = starPeriod(phase);
-      expect(P).toBeGreaterThanOrEqual(STAR_PERIOD_MIN);
-      expect(P).toBeLessThanOrEqual(STAR_PERIOD_MAX);
-      // 이 별이 나타나는 시각 (주기 안의 위상이 0 이 되는 때)
-      const t0 = (1 - starOffset(phase)) * P;
-      const at = (frac: number) => starAlphaAt(3, phase, t0 + frac * P);
-      // 주기의 STAR_LIFE 동안만 보인다
-      expect(at(STAR_LIFE + 0.02)).toBe(0);
-      expect(at(0.6)).toBe(0);
-      expect(at(0.98)).toBe(0);
-      expect(at(STAR_LIFE / 2)).toBe(255); // 한가운데에서 가장 밝다
-      // 밝아지는 동안 줄지 않고, 어두워지는 동안 늘지 않는다
-      let prev = 0;
-      for (let k = 1; k <= 20; k++) {
-        const a = at((STAR_LIFE / 2) * (k / 20));
-        expect(a).toBeGreaterThanOrEqual(prev);
-        prev = a;
-      }
-      for (let k = 1; k < 20; k++) {
-        const a = at(STAR_LIFE / 2 + (STAR_LIFE / 2) * (k / 20));
-        expect(a).toBeLessThanOrEqual(prev);
-        prev = a;
-      }
-      expect(at(0.01)).toBeLessThan(255); // 갑자기 켜지지 않는다
-      expect(at(STAR_LIFE - 0.01)).toBeLessThan(255);
-      // 다음 주기에 똑같이 되풀이된다
-      expect(at(1 + STAR_LIFE / 2)).toBe(255);
-      // 밝기는 단계로 끊긴다
-      const seen = new Set<number>();
-      for (let k = 0; k <= 200; k++) seen.add(at(k / 200));
-      expect(seen.size).toBeLessThanOrEqual(STAR_FADE_STEPS + 1);
-      expect(seen.size).toBeGreaterThanOrEqual(3);
-    }
-    // 별마다 주기와 위상이 달라 한꺼번에 깜빡이지 않는다
-    expect(new Set(Array.from({ length: 256 }, (_, p) => starPeriod(p))).size).toBeGreaterThan(8);
-    expect(new Set(Array.from({ length: 256 }, (_, p) => starOffset(p))).size).toBeGreaterThan(100);
-  });
-});
+// 하늘 그림 자체(천체의 배치·깊이·도트·움직임·별의 수와 수명)는 cosmos.test.ts 에서 본다.
 
 describe('렌더러에서의 하늘', () => {
   const src = readFileSync(new URL('../src/render/renderer.ts', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
@@ -252,7 +148,8 @@ describe('렌더러에서의 하늘', () => {
     const grid = src.slice(src.indexOf('private drawGrid'), src.indexOf('private updateCoords'));
     const sky = src.slice(src.indexOf('private drawSky'), src.indexOf('private drawHoles') > 0 ? src.indexOf('private drawHoles') : undefined);
     expect(grid).toContain('uv[p]');
-    expect(sky).toContain('uv[p]');
+    expect(sky).toMatch(/drawCosmos\(this\.cosmosView\.tex, uv, /);
+    expect(sky).toMatch(/tickCosmos\(this\.cosmos, this\.cosmosView, uv, /);
     expect(grid).not.toContain('gridCoords(');
     expect(sky).not.toContain('spaceAt(');
   });
@@ -276,8 +173,16 @@ describe('렌더러에서의 하늘', () => {
     expect(src).not.toContain('art.floor');
   });
   it('최근접 샘플링: 텍셀을 섞지 않고 그대로 가져온다 (Math.floor), 과장 계수 없음', () => {
-    const sky = src.slice(src.indexOf('private drawSky'));
-    expect(sky).toMatch(/Math\.floor\(v \* SKY_TEXELS\)/);
-    expect(sky).toMatch(/Math\.floor\(u \* SKY_TEXELS\)/);
+    const cosmos = readFileSync(new URL('../src/render/cosmos.ts', import.meta.url), 'utf8');
+    const fn = cosmos.slice(cosmos.indexOf('export function drawCosmos'), cosmos.indexOf('export const texelColor'));
+    expect(fn).toMatch(/Math\.floor\(uv\[p \+ 1\] \* COSMOS_TEXELS\)/);
+    expect(fn).toMatch(/Math\.floor\(uv\[p\] \* COSMOS_TEXELS\)/);
+  });
+  it('하늘의 시계는 주인공의 시간(animT)으로만 간다: 정지 중에는 멈추고, 천체마다 그 자리의 N / 주인공 자리의 N 을 곱한다', () => {
+    const sky = src.slice(src.indexOf('private drawSky'), src.indexOf('private drawHoles'));
+    expect(sky).toMatch(/this\.animT - this\.skyT/);
+    expect(sky).toMatch(/lapseAt\(state, wx, wy\)/);
+    expect(sky).toMatch(/lapseAt\(state, state\.hero\.x, state\.hero\.y\)/);
+    expect(sky).not.toMatch(/performance\.now|Date\.now/);
   });
 });
