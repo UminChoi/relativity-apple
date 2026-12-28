@@ -1,0 +1,299 @@
+// 진입점: 입력 → 시뮬레이션 고정 스텝 → 그리기. 일시정지는 step을 호출하지 않는 것으로 구현한다.
+import { diffEvents, snapshot } from './audio/events';
+import { Sfx } from './audio/sfx';
+import { InputState } from './input/input';
+import { LEVELS } from './levels/levels';
+import { decodeInputs } from './levels/replay';
+import { SOLUTIONS } from './levels/solutions';
+import { toScreen, toWorld } from './render/camera';
+import { blendState, capturePose, type Pose } from './render/interp';
+import { pixelScale } from './render/pixel';
+import { Renderer, selectCols, viewCamera, type ViewOpts } from './render/renderer';
+import { DT } from './sim/constants';
+import { createState, step } from './sim/sim';
+import type { State } from './sim/types';
+
+const SAVE_KEY = 'relativity-apple.cleared';
+/** 실패 후 자동 재시작까지(초) */
+const FAIL_RESTART = 0.8;
+/** 클리어 후 다음 레벨까지(초) */
+const WIN_NEXT = 0.9;
+
+const canvas = document.getElementById('game') as HTMLCanvasElement;
+const renderer = new Renderer(canvas);
+const sfx = new Sfx();
+
+function loadCleared(): Set<number> {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SAVE_KEY) ?? '[]');
+    return new Set(Array.isArray(raw) ? raw.filter((n) => typeof n === 'number') : []);
+  } catch {
+    return new Set();
+  }
+}
+function saveCleared() {
+  try {
+    localStorage.setItem(SAVE_KEY, JSON.stringify([...cleared].sort((a, b) => a - b)));
+  } catch {
+    /* 저장 불가 환경은 무시 */
+  }
+}
+
+const cleared = loadCleared();
+let mode: 'play' | 'select' = 'play';
+let levelIndex = 0;
+let cursor = 0;
+let state: State = createState(LEVELS[0]);
+let paused = false;
+let panX = 0, panY = 0, zoom = 1;
+let acc = 0;
+let endTimer = 0;
+let clock = 0;
+/** 직전 스텝의 위치 (화면 보간용) */
+let prevPose: Pose | null = null;
+/** 마지막으로 그린 주인공 위치 (개발용 훅에서 확인) */
+let drawnHero: [number, number] = [0, 0];
+/** 재개 뒤 카메라가 원래 자리로 돌아가는 속도 (1/초) */
+const CAMERA_RETURN = 16;
+/** 개발용 훅의 정답 재생 위치 */
+let replayPos = 0;
+
+function startLevel(i: number) {
+  levelIndex = Math.max(0, Math.min(LEVELS.length - 1, i));
+  cursor = levelIndex;
+  state = createState(LEVELS[levelIndex]);
+  renderer.reset(state);
+  mode = 'play';
+  acc = 0;
+  endTimer = 0;
+  replayPos = 0;
+  prevPose = null;
+  setPaused(false);
+  panX = panY = 0;
+  zoom = 1;
+}
+
+function setPaused(p: boolean) {
+  paused = p;
+  // 재개하면 카메라는 원래대로 돌아간다 (update 에서 짧게 미끄러지듯 복귀)
+  acc = 0;
+}
+
+// 픽셀 아트: 캔버스 자체를 저해상도로 두고, 페이지가 정수 배(px)로 최근접 확대해 보여 준다 (index.html 의 image-rendering).
+const px = () => pixelScale(window.innerWidth, window.innerHeight);
+/** CSS 픽셀 → 캔버스 픽셀 */
+const dpr = () => 1 / px();
+function resize() {
+  const k = px();
+  canvas.width = Math.ceil(window.innerWidth / k);
+  canvas.height = Math.ceil(window.innerHeight / k);
+  canvas.style.width = `${canvas.width * k}px`;
+  canvas.style.height = `${canvas.height * k}px`;
+}
+window.addEventListener('resize', resize);
+resize();
+
+const input = new InputState(canvas, {
+  onKey(code) {
+    sfx.unlock(); // 브라우저는 첫 입력 뒤에야 소리를 허용한다
+    if (mode === 'select') {
+      const n = LEVELS.length, cols = selectCols(n);
+      if (code === 'ArrowRight' || code === 'KeyD') cursor = (cursor + 1) % n;
+      else if (code === 'ArrowLeft' || code === 'KeyA') cursor = (cursor + n - 1) % n;
+      else if (code === 'ArrowDown' || code === 'KeyS') cursor = cursor + cols < n ? cursor + cols : cursor % cols;
+      else if (code === 'ArrowUp' || code === 'KeyW') {
+        if (cursor - cols >= 0) cursor -= cols;
+        else for (let c = cursor; c < n; c += cols) cursor = c; // 맨 윗줄에서는 같은 열의 맨 아래로
+      }
+      else if (code === 'Enter' || code === 'Space') startLevel(cursor);
+      else if (/^Digit[1-9]$/.test(code) && Number(code.slice(5)) <= n) startLevel(Number(code.slice(5)) - 1);
+      return;
+    }
+    if (code === 'KeyM') sfx.toggleMute();
+    else if (code === 'Space') {
+      setPaused(!paused);
+      if (state.status === 'playing') sfx.play(paused ? 'pause' : 'resume');
+    }
+    else if (code === 'KeyR') startLevel(levelIndex);
+    else if (code === 'Escape') {
+      mode = 'select';
+      cursor = levelIndex;
+    } else if (code === 'BracketLeft') startLevel(levelIndex - 1);
+    else if (code === 'BracketRight') startLevel(levelIndex + 1);
+  },
+  onDrag(dx, dy) {
+    if (mode !== 'play' || !paused) return;
+    const cam = viewCamera(state, canvas.width, canvas.height, { panX, panY, zoom });
+    panX -= (dx * dpr()) / cam.scale;
+    panY -= (dy * dpr()) / cam.scale;
+  },
+  onWheel(deltaY, x, y) {
+    if (mode !== 'play' || !paused) return;
+    // 커서 아래 지점을 고정한 채 확대·축소
+    const w = canvas.width, h = canvas.height;
+    const before = viewCamera(state, w, h, { panX, panY, zoom });
+    const [wx, wy] = toWorld(before, w, h, x * dpr(), y * dpr());
+    zoom = Math.max(0.2, Math.min(4, zoom * Math.exp(-deltaY * 0.0012)));
+    const after = viewCamera(state, w, h, { panX, panY, zoom });
+    const [nx, ny] = toWorld(after, w, h, x * dpr(), y * dpr());
+    panX += wx - nx;
+    panY += wy - ny;
+  },
+  onClick(x, y) {
+    if (mode !== 'select') return;
+    const px = x * dpr(), py = y * dpr();
+    const i = renderer.selectCells(LEVELS.length).findIndex((c) => px >= c.x && px <= c.x + c.w && py >= c.y && py <= c.y + c.h);
+    if (i >= 0) startLevel(i);
+  },
+});
+
+function failText(s: State) {
+  return s.failReason === 'patrol' ? '부딪혔다' : '사과가 썩었다';
+}
+
+/** 재개 뒤 정지 중에 옮긴 카메라를 미끄러지듯 원래 자리로 돌린다 */
+function returnCamera(dt: number) {
+  if (mode === 'play' && !paused && (panX !== 0 || panY !== 0 || zoom !== 1)) {
+    const k = Math.exp(-dt * CAMERA_RETURN);
+    panX *= k;
+    panY *= k;
+    zoom = Math.pow(zoom, k);
+    if (Math.abs(panX) + Math.abs(panY) < 0.002 && Math.abs(zoom - 1) < 0.002) {
+      panX = panY = 0;
+      zoom = 1;
+    }
+  }
+}
+
+function update(dt: number) {
+  clock += dt;
+  if (mode !== 'play') return;
+  returnCamera(dt);
+  if (state.status === 'playing') {
+    if (paused) return;
+    acc += Math.min(dt, 0.1);
+    while (acc >= DT && state.status === 'playing') {
+      prevPose = capturePose(state);
+      const before = snapshot(state);
+      step(state, input.dir());
+      renderer.stepped(state);
+      for (const e of diffEvents(before, state)) sfx.play(e);
+      acc -= DT;
+    }
+    if ((state.status as State['status']) === 'won') {
+      cleared.add(LEVELS[levelIndex].id);
+      saveCleared();
+    }
+    return;
+  }
+  // 실패: 짧게 표시 후 자동 재시작 / 클리어: 다음 레벨
+  endTimer += dt;
+  renderer.idle(state, dt);
+  if (state.status === 'failed' && endTimer >= FAIL_RESTART) startLevel(levelIndex);
+  else if (state.status === 'won' && endTimer >= WIN_NEXT) {
+    if (levelIndex + 1 < LEVELS.length) startLevel(levelIndex + 1);
+    else {
+      mode = 'select';
+      cursor = levelIndex;
+    }
+  }
+}
+
+function render() {
+  if (mode === 'select') {
+    renderer.drawSelect(LEVELS, cleared, cursor, clock);
+    return;
+  }
+  const view: ViewOpts = {
+    paused: paused && state.status === 'playing',
+    panX,
+    panY,
+    zoom,
+    mouseX: input.mouseX * dpr(),
+    mouseY: input.mouseY * dpr(),
+    mouseInside: input.mouseInside,
+    levelNumber: LEVELS[levelIndex].id,
+    flash: state.status === 'failed' ? { kind: 'failed', text: failText(state) } : state.status === 'won' ? { kind: 'won', text: '클리어!' } : null,
+    clock,
+  };
+  // 실시간 진행 중에는 직전 스텝과 현재 스텝 사이를 섞어 그린다
+  const smooth = auto && !paused && state.status === 'playing';
+  const shown = smooth ? blendState(state, prevPose, acc / DT) : state;
+  drawnHero = [shown.hero.x, shown.hero.y];
+  renderer.draw(shown, view);
+}
+
+let last = performance.now();
+let auto = true;
+function frame(now: number) {
+  if (auto) update((now - last) / 1000);
+  last = now;
+  render();
+  requestAnimationFrame(frame);
+}
+
+// 주소 인자: ?level=3 으로 특정 레벨에서 시작. 처음이면 레벨 1, 클리어 기록이 있으면 레벨 선택부터.
+const q = new URLSearchParams(location.search);
+if (q.has('level')) startLevel(Number(q.get('level')) - 1);
+else if (cleared.size > 0) {
+  startLevel(Math.min(LEVELS.length - 1, Math.max(0, ...[...cleared].map((id) => LEVELS.findIndex((l) => l.id === id) + 1))));
+  mode = 'select';
+} else startLevel(0);
+requestAnimationFrame(frame);
+
+// 개발·스크린샷용 훅 (게임 진행에는 쓰이지 않는다)
+(window as unknown as Record<string, unknown>).__game = {
+  get state() {
+    return state;
+  },
+  get mode() {
+    return mode;
+  },
+  get paused() {
+    return paused;
+  },
+  /** 마지막 프레임에 그린 주인공 위치 (보간 포함) */
+  get drawnHero() {
+    return drawnHero;
+  },
+  /** 주인공의 화면 위치 (CSS 픽셀). 근접 스크린샷용 */
+  heroScreen() {
+    const cam = viewCamera(state, canvas.width, canvas.height, { panX, panY, zoom });
+    const [x, y] = toScreen(cam, canvas.width, canvas.height, state.hero.x, state.hero.y);
+    return [x / dpr(), y / dpr()];
+  },
+  /** 정지 중 카메라 이동·배율 (재개하면 0, 0, 1로 돌아간다) */
+  get view() {
+    return { panX, panY, zoom };
+  },
+  start: startLevel,
+  pause: setPaused,
+  select() {
+    mode = 'select';
+  },
+  /** 실시간 진행을 끄고(false) 수동으로만 진행하게 한다 */
+  setAuto(v: boolean) {
+    auto = v;
+  },
+  /** 저장된 정답 입력열을 이어서 n번째 스텝까지 즉시 실행 */
+  replay(n: number) {
+    const ins = decodeInputs(SOLUTIONS[LEVELS[levelIndex].id] ?? '');
+    for (; replayPos < n && replayPos < ins.length && state.status === 'playing'; replayPos++) {
+      step(state, ins[replayPos]);
+      renderer.stepped(state);
+    }
+    if (state.status === 'won') {
+      cleared.add(LEVELS[levelIndex].id);
+      saveCleared();
+    }
+    return state.status;
+  },
+  /** 영상 캡처용: 수동 진행 중 화면 시계와 카메라 복귀만 dt초 진행 */
+  tick(dt: number) {
+    clock += dt;
+    returnCamera(dt);
+  },
+  solutionLength() {
+    return decodeInputs(SOLUTIONS[LEVELS[levelIndex].id] ?? '').length;
+  },
+};

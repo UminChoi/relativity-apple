@@ -1,0 +1,165 @@
+// 레벨 데이터 형식과 시뮬레이션 상태 타입.
+
+export type FieldKind = 'time' | 'space';
+
+/** 원천: {모양, 위치, 크기, 세기, 감쇠 거리}. 위치는 중심점(타일 좌표). */
+export interface SourceDef {
+  shape: 'circle' | 'rect';
+  /** 중심 [x, y] */
+  pos: [number, number];
+  /** circle: 반지름, rect: [폭, 높이] */
+  size: number | [number, number];
+  /** 중심 영역에서의 배율 */
+  strength: number;
+  /** 감쇠 거리 (타일, 최소 2) */
+  falloff: number;
+}
+
+/**
+ * 블랙홀: 등방 좌표의 슈바르츠실트 계량 ds² = −((1−u)/(1+u))² dt² + (1+u)⁴ (dx² + dy²), u = horizon / ρ.
+ * ρ 는 중심까지의 좌표 거리. 시간과 공간을 한꺼번에 정한다: N = (1−u)/(1+u), S = (1+u)².
+ */
+export interface HoleDef {
+  /** 중심 [x, y] */
+  pos: [number, number];
+  /** 사건의 지평선 반지름 (등방 좌표, 타일). 여기서 u = 1, N = 0 */
+  horizon: number;
+  /** 이 반지름 안쪽은 식 그대로 */
+  inner: number;
+  /** inner ~ outer 에 걸쳐 u 를 부드럽게(smoothstep) 0 으로 줄인다. 바깥은 평평한 공간(N = 1, S = 1) */
+  outer: number;
+}
+
+export interface SwitchTarget {
+  field: FieldKind;
+  /** 해당 필드 원천 목록의 인덱스 */
+  source: number;
+  /** 스위치가 켜졌을 때의 세기 */
+  value: number;
+}
+
+export type EntityDef =
+  | { type: 'player'; x: number; y: number }
+  | { type: 'apple'; x: number; y: number; R: number }
+  | { type: 'seed'; x: number; y: number; G: number; R: number }
+  /** 주기 문. x,y,w,h는 타일 단위 사각형. phase: 시작 시 주기 시계 값(초) */
+  | { type: 'door'; x: number; y: number; w: number; h: number; open: number; closed: number; phase?: number }
+  /** 순찰 장애물. path 꼭짓점을 왕복. speed: 고유시간 기준 타일/초 */
+  | { type: 'patrol'; path: [number, number][]; speed: number }
+  /** 상자. size: S=1에서의 크기 */
+  | { type: 'box'; x: number; y: number; size: number }
+  /** 발판/토글 스위치. x,y는 타일 좌표(정수), 그 타일 전체가 발판 */
+  | { type: 'plate'; x: number; y: number; targets: SwitchTarget[] }
+  | { type: 'toggle'; x: number; y: number; targets: SwitchTarget[] };
+
+export interface Level {
+  id: number;
+  name: string;
+  /**
+   * ASCII 타일맵.
+   * '#' 벽, '.' 바닥, ' ' 허공,
+   * 'L' 'R' 'T' 'B' : 각각 왼쪽/오른쪽/위/아래 절반만 벽이고 나머지 절반은 바닥 (좁은 틈용)
+   */
+  map: string[];
+  time: SourceDef[];
+  space: SourceDef[];
+  /** 블랙홀 (없으면 생략) */
+  holes?: HoleDef[];
+  entities: EntityDef[];
+}
+
+export interface SourceState {
+  def: SourceDef;
+  /** 현재 log2(세기) */
+  cur: number;
+  from: number;
+  to: number;
+  /** 전환 경과 시간 (주인공 시간) */
+  t: number;
+}
+
+export interface Hero {
+  x: number;
+  y: number;
+  /** 마지막 이동 방향 (표시용) */
+  dirX: number;
+  dirY: number;
+  moving: boolean;
+}
+
+export interface Fruit {
+  x: number;
+  y: number;
+  stage: 'seed' | 'apple' | 'eaten' | 'rotten';
+  /** 씨앗 남은 성장 시간 (고유시간) */
+  growLeft: number;
+  G: number;
+  R: number;
+  /** 남은 신선도 (고유시간) */
+  fresh: number;
+  /** 먹었을 때의 신선도 비율 */
+  eatenRatio?: number;
+}
+
+export interface Door {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  open: number;
+  closed: number;
+  /** 주기 시계 (문 고유시간) */
+  clock: number;
+  isOpen: boolean;
+  /** 일정상 닫힐 때인데 무언가 있어서 기다리는 중 */
+  holding: boolean;
+}
+
+export interface Patrol {
+  path: [number, number][];
+  speed: number;
+  /** 왕복 경로 위 진행 거리 (0 ~ 2×경로길이) */
+  dist: number;
+  x: number;
+  y: number;
+}
+
+export interface Box {
+  x: number;
+  y: number;
+  base: number;
+}
+
+export interface Switch {
+  kind: 'plate' | 'toggle';
+  x: number;
+  y: number;
+  targets: SwitchTarget[];
+  on: boolean;
+  occupied: boolean;
+}
+
+export interface Input {
+  dx: number;
+  dy: number;
+}
+
+export interface State {
+  level: Level;
+  width: number;
+  height: number;
+  tiles: string[];
+  timeSrc: SourceState[];
+  spaceSrc: SourceState[];
+  hero: Hero;
+  fruits: Fruit[];
+  doors: Door[];
+  patrols: Patrol[];
+  boxes: Box[];
+  switches: Switch[];
+  status: 'playing' | 'won' | 'failed';
+  failReason?: 'rotten' | 'patrol';
+  /** 주인공 고유시간 경과 */
+  time: number;
+  steps: number;
+}
