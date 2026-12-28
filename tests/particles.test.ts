@@ -1,12 +1,12 @@
-// 떠다니는 입자(시간의 흐름을 보여 주는 "움직이는 별")와 하늘의 별은 맵 안에 갇혀 있지 않다:
-// 화면 전체(네 귀퉁이, 맵 밖의 열린 공간, 보이지 않는 경계벽까지)에 같은 밀도로 있다.
+// 떠다니는 입자(시간의 흐름을 보여 주는 흰 점)는 화면에 드문드문(COUNT 개 이하) 있고, 짧게 나타났다가 사라진다.
+// 맵 안에 갇혀 있지 않다: 화면 전체(네 귀퉁이, 맵 밖의 열린 공간, 경계벽 너머)에 고르게 생긴다. 하늘의 별도 화면 전체에 있다.
 import { describe, expect, it } from 'vitest';
 import { LEVELS } from '../src/levels/levels';
 import { levelCamera, toWorld } from '../src/render/camera';
 import { bodyAt, COSMOS_SIZE, COSMOS_TEXELS, locateBodies, makeCosmos, makeView } from '../src/render/cosmos';
-import { screenCoords } from '../src/render/grid';
-import { HeroGridSolver } from '../src/render/grid';
-import { DENSITY, makeParticles, nearCopy, PERIOD_H, PERIOD_W, refreshRatios, stepParticles, visibleParticles } from '../src/render/particles';
+import { HeroGridSolver, screenCoords } from '../src/render/grid';
+import { COUNT, FADE, FADE_STEPS, LIFE_MAX, LIFE_MIN, makeParticles, particleAlpha, refitParticles, SEEN_MAX, stepParticles, type Particles, type Rect } from '../src/render/particles';
+import { DT } from '../src/sim/constants';
 import { lapseAt } from '../src/sim/metric';
 import { createState } from '../src/sim/sim';
 
@@ -14,133 +14,212 @@ const level = (id: number) => createState(LEVELS.find((l) => l.id === id)!);
 const W = 1280, H = 720;
 const IDS = [1, 3, 6, 12, 15];
 /** 화면에 보이는 월드 범위 */
-const viewRect = (s: ReturnType<typeof level>) => {
+const viewRect = (s: ReturnType<typeof level>): Rect => {
   const cam = levelCamera(s, W, H);
   const [x0, y0] = toWorld(cam, W, H, 0, 0), [x1, y1] = toWorld(cam, W, H, W, H);
-  return { x0, y0, x1, y1, cam };
+  return { x0, y0, x1, y1 };
 };
-/** 사각형을 cols × rows 로 나눠 칸마다 입자 수를 센다 */
-const counts = (s: ReturnType<typeof level>, ps: ReturnType<typeof makeParticles>, r: { x0: number; y0: number; x1: number; y1: number }, cols: number, rows: number) => {
-  const out = new Array(cols * rows).fill(0);
-  visibleParticles(ps, s, r.x0, r.y0, r.x1, r.y1, (x, y) => {
-    const c = Math.min(cols - 1, Math.floor(((x - r.x0) / (r.x1 - r.x0)) * cols)), q = Math.min(rows - 1, Math.floor(((y - r.y0) / (r.y1 - r.y0)) * rows));
-    out[q * cols + c]++;
-  });
-  return out;
-};
-const expectUniform = (list: number[], expected: number, label: string) => {
-  // 푸아송 잡음을 넉넉히 허용 (±4.5σ) 하되, 빈 칸은 없어야 한다
-  const tol = 4.5 * Math.sqrt(expected);
-  list.forEach((n, k) => {
-    expect(n, `${label} 칸 ${k}`).toBeGreaterThan(Math.max(0, expected - tol));
-    expect(n, `${label} 칸 ${k}`).toBeLessThan(expected + tol);
-  });
+const inside = (r: Rect, x: number, y: number) => x >= r.x0 && x <= r.x1 && y >= r.y0 && y <= r.y1;
+/** 보이는(밝기 > 0) 입자를 사각형의 cols × rows 칸에 센 것을 into 에 더한다 */
+const tally = (ps: Particles, r: Rect, cols: number, rows: number, into: number[]) => {
+  for (const p of ps.list) {
+    if (particleAlpha(p.age, p.life) === 0 || !inside(r, p.x, p.y)) continue;
+    const c = Math.min(cols - 1, Math.floor(((p.x - r.x0) / (r.x1 - r.x0)) * cols)), q = Math.min(rows - 1, Math.floor(((p.y - r.y0) / (r.y1 - r.y0)) * rows));
+    into[q * cols + c]++;
+  }
 };
 
-describe('떠다니는 입자는 화면 전체에 고르게 있다', () => {
-  it('입자 수는 맵 크기와 상관없다: 상자(64×36타일)에 타일당 0.7개', () => {
-    for (const id of IDS) expect(makeParticles(level(id)).length).toBe(Math.floor(PERIOD_W * PERIOD_H * DENSITY));
-    const a = makeParticles(level(3)), b = makeParticles(level(3));
-    expect(a).toEqual(b); // 언제나 같은 배치
-  });
-
-  it('nearCopy: 되풀이되는 자리 중 기준에 가장 가까운 것', () => {
-    expect(nearCopy(3, 0, 64)).toBe(3);
-    expect(nearCopy(40, 0, 64)).toBe(-24);
-    expect(nearCopy(-40, 0, 64)).toBe(24);
-    expect(nearCopy(100, 500, 64)).toBe(100 + 64 * 6);
-    for (const v of [-300.5, -1, 0, 17.25, 999]) {
-      const n = nearCopy(v, 10, 36);
-      expect(n).toBeGreaterThanOrEqual(10 - 18);
-      expect(n).toBeLessThan(10 + 18);
-      expect(((n - v) / 36) % 1 === 0).toBe(true);
-    }
-  });
-
-  it('레벨 1·3·6·12·15: 시작 화면을 4×3 으로 나눈 칸마다 입자 밀도가 같다 (맵 밖의 칸도)', () => {
+describe('떠다니는 입자: 적게, 짧게 나타났다 사라진다', () => {
+  it('개수: 맵 크기·화면 넓이와 상관없이 COUNT 개 (수십 개 이하). 화면에 보이는 것은 언제나 그 이하', () => {
+    expect(COUNT).toBeLessThanOrEqual(40);
+    expect(COUNT).toBeGreaterThanOrEqual(12);
     for (const id of IDS) {
-      const s = level(id), r = viewRect(s);
-      const area = (r.x1 - r.x0) * (r.y1 - r.y0);
-      const list = counts(s, makeParticles(s), r, 4, 3);
-      expectUniform(list, (area * DENSITY) / 12, `레벨 ${id}`);
-      const density = list.reduce((a, b) => a + b, 0) / area;
-      expect(Math.abs(density - DENSITY) / DENSITY, `레벨 ${id}`).toBeLessThan(0.15); // 좁은 화면의 잡음
-    }
-  });
-
-  it('화면 네 귀퉁이에도 있다: 귀퉁이마다 화면의 1/6 × 1/6 조각 안에 입자가 있고, 맵 밖(열린 공간)에도 있다', () => {
-    for (const id of IDS) {
-      const s = level(id), r = viewRect(s), ps = makeParticles(s);
-      const cw = (r.x1 - r.x0) / 6, ch = (r.y1 - r.y0) / 6;
-      for (const [cx, cy] of [[r.x0, r.y0], [r.x1 - cw, r.y0], [r.x0, r.y1 - ch], [r.x1 - cw, r.y1 - ch]]) {
-        const n = counts(s, ps, { x0: cx, y0: cy, x1: cx + cw, y1: cy + ch }, 1, 1)[0];
-        expect(n, `레벨 ${id} 귀퉁이 (${cx.toFixed(1)}, ${cy.toFixed(1)})`).toBeGreaterThan(0);
-        expect(n).toBeGreaterThan(cw * ch * DENSITY * 0.3);
+      const s = level(id), r = viewRect(s), ps = makeParticles(s, r);
+      expect(ps.list.length).toBe(COUNT);
+      for (let k = 0; k < 600; k++) {
+        stepParticles(ps, s, r);
+        let shown = 0;
+        for (const p of ps.list) if (particleAlpha(p.age, p.life) > 0 && inside(r, p.x, p.y)) shown++;
+        expect(shown).toBeLessThanOrEqual(COUNT);
+        if (k > 60) expect(shown, `레벨 ${id}`).toBeGreaterThan(COUNT / 3); // 텅 비지도 않는다
       }
-      // 맵 밖에 있는 입자: 화면이 맵보다 넓은 만큼
-      let outside = 0, all = 0;
-      visibleParticles(ps, s, r.x0, r.y0, r.x1, r.y1, (x, y) => {
-        all++;
-        if (x < 0 || y < 0 || x > s.width || y > s.height) outside++;
+    }
+    // 예전(타일당 0.7개)에 비해: 레벨 3 의 화면은 800타일쯤 → 560개였다. 지금은 그 1/10 이하
+    const r3 = viewRect(level(3));
+    expect(COUNT / ((r3.x1 - r3.x0) * (r3.y1 - r3.y0) * 0.7)).toBeLessThan(0.1);
+    // 화면이 축소되는 레벨 12 (주인공 자리의 밀도 0.5) 도 같은 수
+    expect(makeParticles(level(12), viewRect(level(12))).list.length).toBe(COUNT);
+  });
+
+  it('언제나 같은 배치로 시작하고, 나이는 저마다 다르다 (한꺼번에 나타나거나 사라지지 않는다)', () => {
+    const s = level(3), r = viewRect(s);
+    expect(makeParticles(s, r).list).toEqual(makeParticles(s, r).list);
+    const ps = makeParticles(s, r);
+    const phases = ps.list.map((p) => p.age / p.life);
+    for (const lo of [0, 0.25, 0.5, 0.75]) expect(phases.filter((f) => f >= lo && f < lo + 0.25).length).toBeGreaterThan(COUNT / 12);
+    // 스텝마다 다시 태어나는 수: 한 번에 몰리지 않는다
+    let most = 0, total = 0;
+    for (let k = 0; k < 600; k++) {
+      const lives = ps.list.map((p) => p.life);
+      stepParticles(ps, s, r);
+      const born = ps.list.filter((p, i) => p.life !== lives[i]).length;
+      most = Math.max(most, born);
+      total += born;
+    }
+    expect(most).toBeLessThanOrEqual(5);
+    expect(total).toBeGreaterThan(COUNT * 6); // 10초 동안 입자마다 여러 번 (수명 0.6~1.5초)
+  });
+
+  it('밝기: 서서히 나타남 → 유지 → 서서히 사라짐, 네 단계. 수명이 끝나면 0', () => {
+    const life = 1;
+    const seen = new Set<number>();
+    let prev = 0, rising = true;
+    for (let k = 0; k <= 1000; k++) {
+      const a = particleAlpha((k / 1000) * life * 0.9999, life);
+      seen.add(a);
+      if (a < prev) rising = false;
+      if (rising) expect(a).toBeGreaterThanOrEqual(prev);
+      else expect(a).toBeLessThanOrEqual(prev);
+      prev = a;
+    }
+    expect([...seen].sort()).toEqual([0.25, 0.5, 0.75, 1]);
+    expect(FADE_STEPS).toBe(4);
+    expect(particleAlpha(0.5, 1)).toBe(1);
+    expect(particleAlpha(FADE / 2 - 0.01, 1)).toBe(0.5);
+    expect(particleAlpha(1 - FADE / 2 + 0.01, 1)).toBe(0.5);
+    expect(particleAlpha(1, 1)).toBe(0);
+    expect(particleAlpha(5, 1)).toBe(0);
+  });
+
+  it('수명: 평탄한 곳에서는 0.6~1.5초 살고 사라진 뒤 다른 곳에서 다시 생긴다', () => {
+    expect(LIFE_MIN).toBeCloseTo(0.6);
+    expect(LIFE_MAX).toBeCloseTo(1.5);
+    const s = level(1), r = viewRect(s), ps = makeParticles(s, r);
+    for (let k = 0; k < 120; k++) stepParticles(ps, s, r); // 처음의 어긋난 나이를 지나 보낸다
+    const born = ps.list.map(() => -1), spans: number[] = [];
+    let moved = 0, n = 0;
+    for (let k = 0; k < 1200; k++) {
+      const before = ps.list.map((p) => ({ life: p.life, x: p.x, y: p.y }));
+      stepParticles(ps, s, r);
+      ps.list.forEach((p, i) => {
+        if (p.life === before[i].life) return;
+        expect(p.life).toBeGreaterThanOrEqual(LIFE_MIN);
+        expect(p.life).toBeLessThanOrEqual(LIFE_MAX);
+        expect(inside(r, p.x, p.y)).toBe(true);
+        n++;
+        if (Math.hypot(p.x - before[i].x, p.y - before[i].y) > 1) moved++;
+        if (born[i] >= 0) spans.push((k - born[i]) * DT);
+        born[i] = k;
       });
-      const mapShare = (Math.min(r.x1, s.width) - Math.max(r.x0, 0)) * (Math.min(r.y1, s.height) - Math.max(r.y0, 0)) / ((r.x1 - r.x0) * (r.y1 - r.y0));
-      if (mapShare < 0.9) expect(outside / all).toBeGreaterThan((1 - mapShare) * 0.6);
+    }
+    expect(spans.length).toBeGreaterThan(COUNT * 10);
+    // 화면 밖으로 나가 일찍 다시 태어난 것 말고는 수명대로 산다
+    for (const t of spans) expect(t).toBeLessThanOrEqual(LIFE_MAX + 2 * DT);
+    expect(spans.filter((t) => t >= LIFE_MIN - DT).length / spans.length).toBeGreaterThan(0.9);
+    expect(moved / n).toBeGreaterThan(0.9); // 다른 자리에서
+  });
+
+  it('수명은 그 자리의 시간으로 흐른다: 레벨 3 의 느린 띠(×½) 안의 입자는 두 배 오래 걸려 나타났다 사라진다', () => {
+    const s = level(3), r = viewRect(s), ps = makeParticles(s, r);
+    const heroT = lapseAt(s, s.hero.x, s.hero.y);
+    let slow = 0;
+    for (let k = 0; k < 900; k++) {
+      const before = ps.list.map((p) => ({ ...p }));
+      stepParticles(ps, s, r);
+      ps.list.forEach((p, i) => {
+        const b = before[i];
+        if (p.life !== b.life || p.vx !== b.vx) return;
+        const ratio = lapseAt(s, b.x, b.y) / heroT;
+        expect(p.age - b.age).toBeCloseTo(ratio * DT, 9);
+        if (ratio < 0.55) slow++;
+      });
+    }
+    expect(slow).toBeGreaterThan(200);
+  });
+
+  it('시간이 거의 멈춘 곳(블랙홀 곁)에 생긴 입자도 영영 남지는 않는다', () => {
+    const s = level(15), r = viewRect(s), ps = makeParticles(s, r);
+    for (let k = 0; k < 1500; k++) {
+      stepParticles(ps, s, r);
+      for (const p of ps.list) expect(p.seen).toBeLessThanOrEqual(SEEN_MAX + DT);
+    }
+  });
+});
+
+describe('떠다니는 입자는 화면 전체에 고르게 생긴다', () => {
+  it('레벨 1·3·6·12·15: 화면을 4×3 으로 나눈 칸마다 평균 입자 수가 같다 (맵 밖의 칸, 시간장이 있는 칸도). 네 귀퉁이에도 나온다', () => {
+    for (const id of IDS) {
+      const s = level(id), r = viewRect(s), ps = makeParticles(s, r);
+      const cells = new Array(12).fill(0), corners = [0, 0, 0, 0];
+      const cw = (r.x1 - r.x0) / 6, ch = (r.y1 - r.y0) / 6;
+      const STEPS = 6000;
+      for (let k = 0; k < STEPS; k++) {
+        stepParticles(ps, s, r);
+        tally(ps, r, 4, 3, cells);
+        if (k % 10 === 0) [[r.x0, r.y0], [r.x1 - cw, r.y0], [r.x0, r.y1 - ch], [r.x1 - cw, r.y1 - ch]].forEach(([x, y], c) => {
+          for (const p of ps.list) if (particleAlpha(p.age, p.life) > 0 && inside({ x0: x, y0: y, x1: x + cw, y1: y + ch }, p.x, p.y)) corners[c]++;
+        });
+      }
+      const mean = cells.reduce((a, b) => a + b, 0) / 12;
+      expect(mean / STEPS).toBeGreaterThan((COUNT / 12) * 0.75); // 대부분이 화면에 보인다
+      cells.forEach((n, k) => {
+        expect(n / mean, `레벨 ${id} 칸 ${k}`).toBeGreaterThan(0.6);
+        expect(n / mean, `레벨 ${id} 칸 ${k}`).toBeLessThan(1.4);
+      });
+      const cornerMean = (mean / 3) * 0.1; // 귀퉁이 조각은 칸의 1/3 넓이, 10스텝마다 셌다
+      corners.forEach((n, c) => expect(n / cornerMean, `레벨 ${id} 귀퉁이 ${c}`).toBeGreaterThan(0.4));
     }
   });
 
-  it('보이지 않는 경계벽까지의 범위 전체(무대 밖 포함)에도 같은 밀도다', () => {
-    for (const id of IDS) {
-      const s = level(id), b = s.bounds;
-      const area = (b.x1 - b.x0) * (b.y1 - b.y0);
-      expectUniform(counts(s, makeParticles(s), b, 3, 2), (area * DENSITY) / 6, `레벨 ${id} 경계`);
-    }
-  });
-
-  it('시간이 지나도(10초), 주인공이 움직여 화면이 옮겨지거나 확대·축소돼도 화면 가장자리까지 채워진다', () => {
-    for (const id of IDS) {
-      const s = level(id), ps = makeParticles(s);
-      const b = s.bounds;
-      // 주인공을 경계 안의 여러 곳으로 옮기며(밀도 S 가 다른 곳 포함) 그때의 화면 가운데를 따라 스텝을 밟는다
-      const spots: [number, number][] = [[s.hero.x, s.hero.y], [b.x0 + 1.5, b.y0 + 1.5], [b.x1 - 1.5, b.y1 - 1.5], [s.width / 2, s.height / 2]];
-      for (const [hx, hy] of spots) {
-        if (!(lapseAt(s, hx, hy) > 0.05)) continue; // 블랙홀 안쪽은 건너뛴다
-        s.hero.x = hx;
-        s.hero.y = hy;
-        const r = viewRect(s);
-        for (let k = 0; k < 150; k++) stepParticles(ps, s, r.cam.cx, r.cam.cy);
-        const area = (r.x1 - r.x0) * (r.y1 - r.y0);
-        expectUniform(counts(s, ps, r, 4, 3), (area * DENSITY) / 12, `레벨 ${id} 주인공 (${hx}, ${hy})`);
-        // 입자는 화면 가운데 둘레의 상자 안에 있다
-        for (const p of ps) {
-          expect(Math.abs(p.x - r.cam.cx)).toBeLessThanOrEqual(PERIOD_W / 2 + 1e-9);
-          expect(Math.abs(p.y - r.cam.cy)).toBeLessThanOrEqual(PERIOD_H / 2 + 1e-9);
+  it('맵 밖(열린 공간)에도, 보이지 않는 경계벽 너머에도 생긴다: 화면에서 맵이 차지하는 만큼만 맵 안에 있다', () => {
+    for (const id of [1, 3, 12]) {
+      const s = level(id), r = viewRect(s), ps = makeParticles(s, r);
+      let all = 0, outside = 0, beyond = 0;
+      for (let k = 0; k < 3000; k++) {
+        stepParticles(ps, s, r);
+        for (const p of ps.list) {
+          all++;
+          if (p.x < 0 || p.y < 0 || p.x > s.width || p.y > s.height) outside++;
+          if (!inside(s.bounds, p.x, p.y)) beyond++;
         }
       }
+      const share = (r0: Rect) => Math.max(0, Math.min(r.x1, r0.x1) - Math.max(r.x0, r0.x0)) * Math.max(0, Math.min(r.y1, r0.y1) - Math.max(r.y0, r0.y0)) / ((r.x1 - r.x0) * (r.y1 - r.y0));
+      const mapShare = share({ x0: 0, y0: 0, x1: s.width, y1: s.height }), boundShare = share(s.bounds);
+      expect(Math.abs(outside / all - (1 - mapShare)), `레벨 ${id}`).toBeLessThan(0.08);
+      if (boundShare < 0.95) expect(beyond / all, `레벨 ${id} 경계 너머`).toBeGreaterThan((1 - boundShare) * 0.5);
     }
   });
 
-  it('상자보다 넓게 축소한 화면(분석 화면의 축소)에서도 빈 곳이 없다: 같은 배치가 되풀이된다', () => {
-    const s = level(3), ps = makeParticles(s);
-    const r = { x0: -80, y0: -50, x1: 120, y1: 70 };
-    expectUniform(counts(s, ps, r, 5, 4), (200 * 120 * DENSITY) / 20, '축소');
-    let n = 0;
-    visibleParticles(ps, s, r.x0, r.y0, r.x1, r.y1, () => n++);
-    expect(n / (200 * 120)).toBeCloseTo(DENSITY, 1);
+  it('주인공이 움직여 화면이 옮겨지면 화면 밖으로 나간 입자는 새 화면 안에서 다시 생긴다: 곧 가장자리까지 채워진다', () => {
+    const s = level(15), ps = makeParticles(s, viewRect(s));
+    s.hero.x += 6;
+    s.hero.y -= 3;
+    const r = viewRect(s);
+    stepParticles(ps, s, r);
+    for (const p of ps.list) expect(inside({ x0: r.x0 - 0.1, y0: r.y0 - 0.1, x1: r.x1 + 0.1, y1: r.y1 + 0.1 }, p.x, p.y)).toBe(true);
+    const cells = new Array(4).fill(0);
+    for (let k = 0; k < 3000; k++) {
+      stepParticles(ps, s, r);
+      tally(ps, r, 2, 2, cells);
+    }
+    const mean = cells.reduce((a, b) => a + b, 0) / 4;
+    for (const n of cells) expect(Math.abs(n / mean - 1)).toBeLessThan(0.3);
   });
 
-  it('속도 비율은 보이는 자리마다 그 자리의 시간장으로: 레벨 3 의 느린 띠 안의 입자는 ½, 맵 밖의 입자는 1', () => {
-    const s = level(3), ps = makeParticles(s);
-    stepParticles(ps, s);
-    refreshRatios(ps, s); // 그리기 직전에 하는 것과 같다
-    const r = viewRect(s);
-    let slow = 0, outside = 0;
-    visibleParticles(ps, s, r.x0, r.y0, r.x1, r.y1, (x, y, _p, ratio) => {
-      expect(ratio).toBeCloseTo(lapseAt(s, x, y) / lapseAt(s, s.hero.x, s.hero.y), 6);
-      if (ratio < 0.55) slow++;
-      if (y < -0.5 && ratio > 0.99) outside++;
+  it('멈춘 화면을 축소·이동하면(분석 화면) 입자가 새 화면 전체에 그대로 옮겨진다: 가운데에 몰리지 않고 수도 그대로', () => {
+    const s = level(3), r = viewRect(s), ps = makeParticles(s, r);
+    for (let k = 0; k < 200; k++) stepParticles(ps, s, r);
+    const rel = ps.list.map((p) => [(p.x - r.x0) / (r.x1 - r.x0), (p.y - r.y0) / (r.y1 - r.y0)]);
+    const big: Rect = { x0: r.x0 - 30, y0: r.y0 - 20, x1: r.x1 + 50, y1: r.y1 + 25 };
+    refitParticles(ps, big);
+    ps.list.forEach((p, i) => {
+      expect((p.x - big.x0) / (big.x1 - big.x0)).toBeCloseTo(rel[i][0], 9);
+      expect((p.y - big.y0) / (big.y1 - big.y0)).toBeCloseTo(rel[i][1], 9);
     });
-    expect(slow).toBeGreaterThan(10);
-    expect(outside).toBeGreaterThan(5);
+    expect(ps.rect).toEqual(big);
+    const again = ps.list.map((p) => [p.x, p.y]);
+    refitParticles(ps, big); // 화면이 그대로면 아무것도 바뀌지 않는다
+    expect(ps.list.map((p) => [p.x, p.y])).toEqual(again);
   });
 });
 

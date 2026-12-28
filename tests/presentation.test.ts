@@ -75,17 +75,22 @@ describe('입자', () => {
   it('입자 속도는 T(입자 위치) / T(주인공 위치)에 비례한다', () => {
     const s = createState(level);
     const ps = makeParticles(s);
-    const before = ps.map((p) => ({ ...p }));
-    stepParticles(ps, s);
     const heroT = timeAt(s, s.hero.x, s.hero.y);
-    let fast = 0;
-    ps.forEach((p, i) => {
-      const b = before[i];
-      const ratio = timeAt(s, b.x, b.y) / heroT;
-      if (ratio > 3.9) fast++;
-      const moved = Math.hypot(p.x - b.x, p.y - b.y);
-      if (moved < 1) expect(moved).toBeCloseTo((Math.hypot(b.vx, b.vy) * ratio) / 60, 9); // (맵 끝에서 감긴 입자 제외)
-    });
+    let fast = 0, checked = 0;
+    for (let k = 0; k < 300; k++) {
+      const before = ps.list.map((p) => ({ ...p }));
+      stepParticles(ps, s);
+      ps.list.forEach((p, i) => {
+        const b = before[i];
+        if (p.life !== b.life || p.vx !== b.vx) return; // 이번 스텝에 다시 태어난 입자
+        const ratio = timeAt(s, b.x, b.y) / heroT;
+        if (ratio > 3.9) fast++;
+        checked++;
+        expect(Math.hypot(p.x - b.x, p.y - b.y)).toBeCloseTo((Math.hypot(b.vx, b.vy) * ratio) / 60, 9);
+        expect(p.age - b.age).toBeCloseTo(ratio / 60, 9); // 나이도 같은 비율로 먹는다
+      });
+    }
+    expect(checked).toBeGreaterThan(5000);
     expect(fast).toBeGreaterThan(5);
   });
 
@@ -93,10 +98,10 @@ describe('입자', () => {
     const s = createState(level);
     const ps = makeParticles(s);
     refreshRatios(ps, s);
-    const r0 = ps.map((p) => p.ratio);
+    const r0 = ps.list.map((p) => p.ratio);
     s.hero.x = 18; // 시간이 4배 빠른 곳으로
     refreshRatios(ps, s);
-    ps.forEach((p, i) => expect(p.ratio).toBeCloseTo(r0[i] / 4, 9));
+    ps.list.forEach((p, i) => expect(p.ratio).toBeCloseTo(r0[i] / 4, 9));
   });
 });
 
