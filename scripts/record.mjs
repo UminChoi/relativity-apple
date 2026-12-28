@@ -3,6 +3,7 @@
 //   node scripts/record.mjs --out playtest2.mp4 --levels 3,8,9,11,13,14
 //   node scripts/record.mjs --out playtest3.mp4 --levels 1,6,15          (블랙홀 레벨 중심)
 //   node scripts/record.mjs --out playtest4.mp4 --levels 17@0,4,16,17@1,17   (분해·대시. 17@0 = 레벨 17의 첫 번째 오답 입력열: 실패 장면)
+//   node scripts/record.mjs --out playtest6.mp4 --levels 6,15            (공간 격자 확인용)
 //   --no-audio 를 붙이면 무음. 효과음은 게임의 Sfx 코드를 OfflineAudioContext 로 돌려 만든다.
 import { rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -23,6 +24,8 @@ const PAUSES = {
   8: [{ at: 330, frames: 210, zoom: false }],
   // 블랙홀: 다가가는 도중에 한 번(축소해서 장 전체를 본다), 깊은 곳에서 씨앗을 기다리는 도중에 한 번
   15: [{ at: 150, frames: 330, zoom: true }, { at: 430, frames: 240, zoom: false }],
+  // 좁은 틈: 밀도 높은 곳으로 들어가는 도중 (공간 격자가 촘촘해지는 곳)
+  6: [{ at: 120, frames: 210, zoom: false }],
   // 분해: 느린 곳에서 씨앗을 기다리는 도중 (주인공 위에 "굶기까지 N초")
   4: [{ at: 560, frames: 170, zoom: false }],
   // 마지막 한 입: 대시 직후, 몸이 다한 채 유예 중일 때

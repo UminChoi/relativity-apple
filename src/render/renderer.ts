@@ -12,7 +12,7 @@ import { doorTimer, fruitTimers, routeInfo, timeRatioAt } from './analysis';
 import { followCamera, toScreen, toWorld, type Camera } from './camera';
 import { chainSegments, contours, type Region, type Segment } from './contours';
 import { makeParticles, refreshRatios, stepParticles, type Particle } from './particles';
-import { densityDot, densityLevel, DENSITY_INSET } from './density';
+import { gridCell, gridCoords, gridKey, spaceGrid, type SpaceGrid } from './grid';
 import { bayer, ditherLevel, pixelArc, pixelLine, TILE_PX } from './pixel';
 import { newSlime, slimePose, stepSlime, type SlimeAnim } from './slime';
 import {
@@ -29,16 +29,14 @@ const TINT_BLOCK = 2;
 const TINT_LEVELS = 16;
 /** 등고선 샘플 간격 (화면 픽셀). 확대해도 곡선이 각지지 않게 화면 기준으로 잡는다 */
 const CONTOUR_PX = 4;
-/** 등고선 값을 이만큼(log2) 안쪽으로 당겨, 중심 영역의 평탄한 가장자리에서 선이 흔들리지 않게 한다 (밀도 점 농도의 경계와 같은 값) */
-const LEVEL_INSET = DENSITY_INSET;
-/** 시간 색조를 이만큼 옅게 한다 (공간 밀도의 점이 그 위에 겹치므로 바탕은 은은하게) */
+/** 등고선 값을 이만큼(log2) 안쪽으로 당겨, 중심 영역의 평탄한 가장자리에서 선이 흔들리지 않게 한다 */
+const LEVEL_INSET = 0.03;
+/** 시간 색조를 이만큼 옅게 한다 (공간의 격자가 그 위에 겹치므로 바탕은 은은하게) */
 const TIME_SOFT = 0.8;
 /** 시간 등고선의 농도: 평소 / 정지 중 */
 const TIME_LINE = 0.3, TIME_LINE_PAUSED = 0.75;
-/** 공간 밀도를 계산하는 블록 크기 (화면 픽셀) */
-const SPACE_BLOCK = 2;
-/** 공간 밀도의 점 색 [r, g, b, a]: 밀도 높음(밝은 점) / 낮음(어두운 점) */
-const SPACE_DENSE = [143, 240, 180, 150], SPACE_SPARSE = [4, 6, 14, 170];
+/** 공간 격자선의 색 [r, g, b] 과 농도 (평소 / 정지 중). 선은 이 한 종류뿐이다 */
+const GRID_COLOR = [143, 240, 180], GRID_ALPHA = 0.14, GRID_ALPHA_PAUSED = 0.28;
 /** 레벨 시작 때 밝아지는 시간 (초) */
 const INTRO_FADE = 0.22;
 /** 떨어져 나간 도트(부스러기)가 보이는 시간 (초) */
@@ -118,6 +116,9 @@ export class Renderer {
   private lctx: CanvasRenderingContext2D;
   private tint: HTMLCanvasElement;
   private tctx: CanvasRenderingContext2D;
+  /** 공간 격자의 거리 함수 (장이 바뀔 때만 다시 푼다) */
+  private grid: SpaceGrid = { u: null, v: null };
+  private gridOf = '';
   private spaceCv: HTMLCanvasElement;
   private sctx: CanvasRenderingContext2D;
   private holeCv: HTMLCanvasElement;
@@ -425,7 +426,7 @@ export class Renderer {
     ctx.fillRect(0, 0, w, h);
     this.drawStars(this.animT, cam);
 
-    // 겹치는 순서 (아래 → 위): 바닥·벽 → 시간장(색조, 등고선) → 공간장(밀도의 점) → 블랙홀 → 물체
+    // 겹치는 순서 (아래 → 위): 바닥·벽 → 시간장(색조, 등고선) → 공간장(격자) → 블랙홀 → 물체
     this.drawGround(state, cam);
     ctx.drawImage(this.layer, 0, 0);
 
@@ -445,8 +446,8 @@ export class Renderer {
     if (view.paused) this.strokeContours(cam, tCont, tColor, TIME_LINE_PAUSED, null, () => 0);
     else this.strokeContours(cam, tCont, tColor, TIME_LINE, [3, 4], (lv) => -this.animT * 14 * Math.pow(2, lv));
 
-    // 공간 밀도: 점의 농도 (선은 긋지 않는다). 정지 중 값을 적을 자리를 찾는 데만 등고선을 계산한다.
-    this.drawDensity(state, cam);
+    // 공간장: 고유 거리의 격자 (선은 이것 하나). 밀도 등고선은 긋지 않고, 정지 중 값을 적을 자리를 찾는 데만 계산한다.
+    this.drawGrid(state, cam, view.paused);
     const sLevels: number[] = [];
     // 밀도 2배까지는 0.25(log2) 간격, 그 위(블랙홀)는 0.5 간격
     for (let k = -4; k <= 8; k++) if (k !== 0 && (k <= 4 || k % 2 === 0)) sLevels.push(k * 0.25 - Math.sign(k) * LEVEL_INSET);
@@ -578,42 +579,57 @@ export class Renderer {
   }
 
   /**
-   * 공간 밀도 (density.ts): 화면 블록마다 그 자리의 log2 S 를 샘플해, 4×4 픽셀 칸마다 |log2 S| / 0.25 개의 점을 찍는다.
-   * 밀도가 높으면 밝은 점, 낮으면 어두운 점. 값 그대로의 농도이고 선·격자·변형은 없다. 바닥 위에만 찍는다.
+   * 공간장: 고유 거리의 격자 (grid.ts). 화면 픽셀마다 그 자리의 격자 좌표 (U, V) = (왼쪽 끝·위쪽 끝에서의 고유 거리)를 읽어,
+   * 이웃 픽셀과 칸 번호가 달라지는 곳(격자선이 지나는 곳)에 한 픽셀을 찍는다. 이웃한 선 사이의 고유 거리는 어디서나 1 이라
+   * 밀도가 높은 곳에서는 선이 촘촘해지고 휜다. 평탄한 레벨에서는 타일 경계와 겹치는 정사각 격자다. 바닥 위에만 그린다.
    */
-  private drawDensity(state: State, cam: Camera) {
-    if (!hasSpaceField(state)) return;
+  private drawGrid(state: State, cam: Camera, paused: boolean) {
     const { ctx, sctx, w, h } = this;
+    const key = gridKey(state);
+    if (key !== this.gridOf) {
+      this.grid = spaceGrid(state);
+      this.gridOf = key;
+    }
+    const grid = this.grid;
     if (this.spaceCv.width !== w || this.spaceCv.height !== h) {
       this.spaceCv.width = w;
       this.spaceCv.height = h;
     }
     const img = sctx.createImageData(w, h);
     const data = img.data;
+    // 많이 축소하면 선이 빽빽해지므로 옅게 한다
+    const alpha = Math.round(255 * (paused ? GRID_ALPHA_PAUSED : GRID_ALPHA) * Math.min(1, cam.scale / 14));
+    // 바로 위 줄의 칸 번호 (맵 밖은 NaN: 선을 긋지 않는다)
+    const upU = new Float64Array(w).fill(NaN), upV = new Float64Array(w).fill(NaN);
     let any = false;
-    for (let by = 0; by < h; by += SPACE_BLOCK) {
-      const wy = (by + SPACE_BLOCK / 2 - h / 2) / cam.scale + cam.cy;
-      if (wy < 0 || wy >= state.height) continue;
-      for (let bx = 0; bx < w; bx += SPACE_BLOCK) {
-        const wx = (bx + SPACE_BLOCK / 2 - w / 2) / cam.scale + cam.cx;
-        if (wx < 0 || wx >= state.width) continue;
-        // 바닥 위에만 찍는다 (허공과 벽은 비워 둔다)
-        const ti = Math.floor(wx), tj = Math.floor(wy), ch = tileChar(state, ti, tj);
+    for (let y = 0; y < h; y++) {
+      const wy = (y + 0.5 - h / 2) / cam.scale + cam.cy;
+      const rowIn = wy >= 0 && wy < state.height;
+      let leftU = NaN, leftV = NaN;
+      const tj = Math.floor(wy);
+      for (let x = 0; x < w; x++) {
+        const wx = (x + 0.5 - w / 2) / cam.scale + cam.cx;
+        if (!rowIn || wx < 0 || wx >= state.width) {
+          leftU = leftV = upU[x] = upV[x] = NaN;
+          continue;
+        }
+        const [gu, gv] = gridCoords(grid, wx, wy);
+        const cu = gridCell(gu), cv = gridCell(gv);
+        const line = (cu !== leftU && leftU === leftU) || (cu !== upU[x] && upU[x] === upU[x]) || (cv !== leftV && leftV === leftV) || (cv !== upV[x] && upV[x] === upV[x]);
+        leftU = upU[x] = cu;
+        leftV = upV[x] = cv;
+        if (!line) continue;
+        // 바닥 위에만 긋는다 (허공과 벽은 비워 둔다)
+        const ti = Math.floor(wx), ch = tileChar(state, ti, tj);
         if (isVoid(ch)) continue;
         const solid = tileSolid(ch, ti, tj);
         if (solid && wx >= solid.x0 && wx < solid.x1 && wy >= solid.y0 && wy < solid.y1) continue;
-        const level = densityLevel(spaceLog2At(state, wx, wy));
-        if (level === 0) continue;
-        const c = level > 0 ? SPACE_DENSE : SPACE_SPARSE;
-        for (let y = by; y < by + SPACE_BLOCK && y < h; y++) for (let x = bx; x < bx + SPACE_BLOCK && x < w; x++) {
-          if (!densityDot(level, x, y)) continue;
-          const k = (y * w + x) * 4;
-          data[k] = c[0];
-          data[k + 1] = c[1];
-          data[k + 2] = c[2];
-          data[k + 3] = c[3];
-          any = true;
-        }
+        const k = (y * w + x) * 4;
+        data[k] = GRID_COLOR[0];
+        data[k + 1] = GRID_COLOR[1];
+        data[k + 2] = GRID_COLOR[2];
+        data[k + 3] = alpha;
+        any = true;
       }
     }
     if (!any) return;
