@@ -12,6 +12,7 @@ import { doorTimer, fruitTimers, routeInfo, timeRatioAt } from './analysis';
 import { followCamera, toScreen, toWorld, type Camera } from './camera';
 import { chainSegments, contours, type Region, type Segment } from './contours';
 import { makeParticles, refreshRatios, stepParticles, type Particle } from './particles';
+import { densityDot, densityLevel, DENSITY_INSET } from './density';
 import { bayer, ditherLevel, pixelArc, pixelLine, TILE_PX } from './pixel';
 import { newSlime, slimePose, stepSlime, type SlimeAnim } from './slime';
 import {
@@ -20,7 +21,7 @@ import {
 } from './sprites';
 import { makeStars, starAlpha, starPos, type Star } from './stars';
 import { tintAlpha, WARM, COOL } from './tint';
-import { hasSpaceField, lineAlpha, lineOrder, warpOffset } from './warp';
+import { hasSpaceField } from './warp';
 
 /** 시간 색조를 계산하는 블록 크기 (화면 픽셀). 블록마다 장을 한 번 샘플한다 (S = 1 에서 타일당 10칸). */
 const TINT_BLOCK = 2;
@@ -28,10 +29,16 @@ const TINT_BLOCK = 2;
 const TINT_LEVELS = 16;
 /** 등고선 샘플 간격 (화면 픽셀). 확대해도 곡선이 각지지 않게 화면 기준으로 잡는다 */
 const CONTOUR_PX = 4;
-/** 등고선 값을 이만큼(log2) 안쪽으로 당겨, 중심 영역의 평탄한 가장자리에서 선이 흔들리지 않게 한다 */
-const LEVEL_INSET = 0.03;
-/** 휘어진 격자의 샘플 간격 (화면 픽셀) */
-const WARP_PX = 4;
+/** 등고선 값을 이만큼(log2) 안쪽으로 당겨, 중심 영역의 평탄한 가장자리에서 선이 흔들리지 않게 한다 (밀도 점 농도의 경계와 같은 값) */
+const LEVEL_INSET = DENSITY_INSET;
+/** 시간 색조를 이만큼 옅게 한다 (공간 밀도의 점이 그 위에 겹치므로 바탕은 은은하게) */
+const TIME_SOFT = 0.8;
+/** 시간 등고선의 농도: 평소 / 정지 중 */
+const TIME_LINE = 0.3, TIME_LINE_PAUSED = 0.75;
+/** 공간 밀도를 계산하는 블록 크기 (화면 픽셀) */
+const SPACE_BLOCK = 2;
+/** 공간 밀도의 점 색 [r, g, b, a]: 밀도 높음(밝은 점) / 낮음(어두운 점) */
+const SPACE_DENSE = [143, 240, 180, 150], SPACE_SPARSE = [4, 6, 14, 170];
 /** 레벨 시작 때 밝아지는 시간 (초) */
 const INTRO_FADE = 0.22;
 /** 떨어져 나간 도트(부스러기)가 보이는 시간 (초) */
@@ -111,6 +118,8 @@ export class Renderer {
   private lctx: CanvasRenderingContext2D;
   private tint: HTMLCanvasElement;
   private tctx: CanvasRenderingContext2D;
+  private spaceCv: HTMLCanvasElement;
+  private sctx: CanvasRenderingContext2D;
   private holeCv: HTMLCanvasElement;
   private hctx: CanvasRenderingContext2D;
   private heroCv: HTMLCanvasElement;
@@ -145,6 +154,7 @@ export class Renderer {
     };
     [this.layer, this.lctx] = make();
     [this.tint, this.tctx] = make();
+    [this.spaceCv, this.sctx] = make();
     [this.holeCv, this.hctx] = make();
     [this.heroCv, this.heroCtx] = make();
     [this.textCv, this.textCtx] = make(true);
@@ -415,9 +425,9 @@ export class Renderer {
     ctx.fillRect(0, 0, w, h);
     this.drawStars(this.animT, cam);
 
-    this.drawGround(state, cam, view.paused);
+    // 겹치는 순서 (아래 → 위): 바닥·벽 → 시간장(색조, 등고선) → 공간장(밀도의 점) → 블랙홀 → 물체
+    this.drawGround(state, cam);
     ctx.drawImage(this.layer, 0, 0);
-    this.drawHoles(state, cam);
 
     const heroLogT = timeLog2At(state, state.hero.x, state.hero.y);
     // 등고선은 맵 안에서만 그린다 (허공 위에 선이 떠 있지 않게)
@@ -426,20 +436,23 @@ export class Renderer {
     const cell = Math.min(0.25, Math.max(0.04, CONTOUR_PX / cam.scale));
     const holes = (state.level.holes?.length ?? 0) > 0;
 
-    // 공간 밀도 등고선 (항상 옅게, 정지 중에는 진하게 + 값)
-    const sLevels: number[] = [];
-    // 밀도 2배까지는 0.25(log2) 간격, 그 위(블랙홀)는 0.5 간격
-    for (let k = -4; k <= 8; k++) if (k !== 0 && (k <= 4 || k % 2 === 0)) sLevels.push(k * 0.25 - Math.sign(k) * LEVEL_INSET);
-    const sCont = hasRegion && hasSpaceField(state) ? contours((x, y) => spaceLog2At(state, x, y), region, cell, sLevels) : new Map<number, Segment[]>();
-    this.strokeContours(cam, sCont, () => COLOR_SPACE, view.paused ? 0.7 : 0.22, [2, 3], () => 0);
-
-    // 시간 등고선: 주인공 현재 위치 대비 비율. 평소에는 옅은 점선이 그 자리의 시간 빠르기만큼 흐르고, 정지 중에는 실선 + 값
+    // 시간 등고선: 주인공 현재 위치 대비 비율. 평소에는 옅은 점선이 그 자리의 시간 빠르기만큼 흐르고, 정지 중에는 실선 (값은 맨 위에 적는다)
     const tLevels: number[] = [];
     // ×1 선은 그리지 않는다 (주인공이 선 곳이 곧 ×1)
     for (let k = -10; k <= 10; k++) if (k !== 0) tLevels.push(k * 0.5 - Math.sign(k) * LEVEL_INSET);
     const tCont = hasRegion && (state.timeSrc.length || holes) ? contours((x, y) => timeLog2At(state, x, y) - heroLogT, region, cell, tLevels) : new Map<number, Segment[]>();
     const tColor = (lv: number) => (lv > 0.01 ? COLOR_WARM : lv < -0.01 ? COLOR_COOL : '#ffffff');
-    if (!view.paused) this.strokeContours(cam, tCont, tColor, 0.5, [3, 4], (lv) => -this.animT * 14 * Math.pow(2, lv));
+    if (view.paused) this.strokeContours(cam, tCont, tColor, TIME_LINE_PAUSED, null, () => 0);
+    else this.strokeContours(cam, tCont, tColor, TIME_LINE, [3, 4], (lv) => -this.animT * 14 * Math.pow(2, lv));
+
+    // 공간 밀도: 점의 농도 (선은 긋지 않는다). 정지 중 값을 적을 자리를 찾는 데만 등고선을 계산한다.
+    this.drawDensity(state, cam);
+    const sLevels: number[] = [];
+    // 밀도 2배까지는 0.25(log2) 간격, 그 위(블랙홀)는 0.5 간격
+    for (let k = -4; k <= 8; k++) if (k !== 0 && (k <= 4 || k % 2 === 0)) sLevels.push(k * 0.25 - Math.sign(k) * LEVEL_INSET);
+    const sCont = view.paused && hasRegion && hasSpaceField(state) ? contours((x, y) => spaceLog2At(state, x, y), region, cell, sLevels) : new Map<number, Segment[]>();
+
+    this.drawHoles(state, cam);
 
     this.drawParticles(state, cam);
     this.drawSwitches(state, cam);
@@ -452,7 +465,6 @@ export class Renderer {
     this.drawHero(state, cam);
 
     if (view.paused) {
-      this.strokeContours(cam, tCont, tColor, 0.9, null, () => 0);
       // 라벨끼리 겹치지 않게: 먼저 놓은 것의 자리(가운데 x, y, 반너비)를 기억한다. 남은 시간 → 시간 비율 → 밀도 순.
       const placed: [number, number, number][] = [];
       this.drawTimers(state, cam, placed);
@@ -492,8 +504,8 @@ export class Renderer {
     ctx.globalAlpha = 1;
   }
 
-  /** 바닥·휘어진 격자·벽을 그리고 그 위에만 시간 색조를 입힌다 (허공은 배경 그대로). */
-  private drawGround(state: State, cam: Camera, paused: boolean) {
+  /** 바닥·벽을 그리고 그 위에만 시간 색조를 입힌다 (허공은 배경 그대로). */
+  private drawGround(state: State, cam: Camera) {
     const { lctx, w, h, art } = this;
     if (this.layer.width !== w || this.layer.height !== h) {
       this.layer.width = w;
@@ -518,9 +530,6 @@ export class Renderer {
         lctx.drawImage(art.floor[(i * 7 + j * 13) & 3], x0, y0, x1 - x0, y1 - y0);
       }
     }
-
-    // 많이 축소했을 때는 선이 촘촘해지므로 옅게 한다
-    this.drawWarp(state, cam, r, (paused ? 0.4 : 0.2) * Math.min(1, cam.scale / 16));
 
     // 벽 (반 칸짜리 벽은 텍스처의 해당 절반만)
     for (let j = j0; j <= j1; j++) {
@@ -548,7 +557,7 @@ export class Renderer {
         const wx = (bx + TINT_BLOCK / 2 - w / 2) / cam.scale + cam.cx;
         if (wx < 0 || wx >= state.width) continue;
         const l = timeLog2At(state, wx, wy) - heroLogT;
-        const a = tintAlpha(l);
+        const a = tintAlpha(l) * TIME_SOFT;
         if (a < 0.5 / TINT_LEVELS / 16) continue;
         const c = l >= 0 ? WARM : COOL;
         for (let y = by; y < by + TINT_BLOCK && y < h; y++) for (let x = bx; x < bx + TINT_BLOCK && x < w; x++) {
@@ -569,39 +578,47 @@ export class Renderer {
   }
 
   /**
-   * 공간 계량의 휘어진 격자 (warp.ts). 격자선 위의 점을 일정 간격으로 샘플해, 밀도가 높은 쪽으로 끌려간 위치에 찍는다.
-   * 밀도가 높은 곳에서는 더 촘촘한 선이 점의 밀도(디더링)로 서서히 나타난다. 바닥 위에만 그린다.
+   * 공간 밀도 (density.ts): 화면 블록마다 그 자리의 log2 S 를 샘플해, 4×4 픽셀 칸마다 |log2 S| / 0.25 개의 점을 찍는다.
+   * 밀도가 높으면 밝은 점, 낮으면 어두운 점. 값 그대로의 농도이고 선·격자·변형은 없다. 바닥 위에만 찍는다.
    */
-  private drawWarp(state: State, cam: Camera, r: Region, alpha: number) {
+  private drawDensity(state: State, cam: Camera) {
     if (!hasSpaceField(state)) return;
-    const { lctx, w, h } = this;
-    lctx.globalCompositeOperation = 'source-atop';
-    lctx.fillStyle = COLOR_SPACE;
-    lctx.globalAlpha = alpha;
-    const step = Math.max(0.03, WARP_PX / cam.scale), margin = 0.5;
-    const line = (order: number, at: (t: number) => [number, number], t0: number, t1: number) => {
-      let px = 0, py = 0, has = false;
-      for (let t = t0; t <= t1 + 1e-9; t += step) {
-        const [x, y] = at(t);
-        const a = lineAlpha(order, spaceLog2At(state, x, y));
-        if (a <= 0) {
-          has = false;
-          continue;
+    const { ctx, sctx, w, h } = this;
+    if (this.spaceCv.width !== w || this.spaceCv.height !== h) {
+      this.spaceCv.width = w;
+      this.spaceCv.height = h;
+    }
+    const img = sctx.createImageData(w, h);
+    const data = img.data;
+    let any = false;
+    for (let by = 0; by < h; by += SPACE_BLOCK) {
+      const wy = (by + SPACE_BLOCK / 2 - h / 2) / cam.scale + cam.cy;
+      if (wy < 0 || wy >= state.height) continue;
+      for (let bx = 0; bx < w; bx += SPACE_BLOCK) {
+        const wx = (bx + SPACE_BLOCK / 2 - w / 2) / cam.scale + cam.cx;
+        if (wx < 0 || wx >= state.width) continue;
+        // 바닥 위에만 찍는다 (허공과 벽은 비워 둔다)
+        const ti = Math.floor(wx), tj = Math.floor(wy), ch = tileChar(state, ti, tj);
+        if (isVoid(ch)) continue;
+        const solid = tileSolid(ch, ti, tj);
+        if (solid && wx >= solid.x0 && wx < solid.x1 && wy >= solid.y0 && wy < solid.y1) continue;
+        const level = densityLevel(spaceLog2At(state, wx, wy));
+        if (level === 0) continue;
+        const c = level > 0 ? SPACE_DENSE : SPACE_SPARSE;
+        for (let y = by; y < by + SPACE_BLOCK && y < h; y++) for (let x = bx; x < bx + SPACE_BLOCK && x < w; x++) {
+          if (!densityDot(level, x, y)) continue;
+          const k = (y * w + x) * 4;
+          data[k] = c[0];
+          data[k + 1] = c[1];
+          data[k + 2] = c[2];
+          data[k + 3] = c[3];
+          any = true;
         }
-        const [dx, dy] = warpOffset(state, x, y);
-        const qx = (x + dx - cam.cx) * cam.scale + w / 2, qy = (y + dy - cam.cy) * cam.scale + h / 2;
-        if (has) pixelLine(px, py, qx, qy, (u, v) => {
-          if (u >= 0 && v >= 0 && u < w && v < h && (a >= 1 || a > bayer(u, v))) lctx.fillRect(u, v, 1, 1);
-        });
-        px = qx;
-        py = qy;
-        has = true;
       }
-    };
-    for (let n = Math.floor((r.x0 - margin) * 4); n <= Math.ceil((r.x1 + margin) * 4); n++) line(lineOrder(n / 4)!, (t) => [n / 4, t], r.y0 - margin, r.y1 + margin);
-    for (let n = Math.floor((r.y0 - margin) * 4); n <= Math.ceil((r.y1 + margin) * 4); n++) line(lineOrder(n / 4)!, (t) => [t, n / 4], r.x0 - margin, r.x1 + margin);
-    lctx.globalAlpha = 1;
-    lctx.globalCompositeOperation = 'source-over';
+    }
+    if (!any) return;
+    sctx.putImageData(img, 0, 0);
+    ctx.drawImage(this.spaceCv, 0, 0);
   }
 
   /** 블랙홀: 지평선 안쪽은 검은 원, 그 둘레에 소용돌이치는 밝은 원반 (디더링) */
