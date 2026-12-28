@@ -2,7 +2,7 @@
 // 화면 전체를 저해상도 캔버스(짧은 변 240픽셀 안팎)에 그리고, 페이지가 정수 배로 최근접 확대해 보여 준다 (main.ts, index.html).
 // 타일·스프라이트·선·글자·UI 가 모두 같은 픽셀 격자 위에 놓인다: 좌표는 정수로 맞추고, 곡선과 글자도 1픽셀 단위로 찍는다.
 // 색·크기 등 화면 표현 상수는 이 파일 위쪽과 sprites.ts 에서 고친다.
-import { DASH_COST, DT, FRUIT_RADIUS, PATROL_SIZE } from '../sim/constants';
+import { DASH_COST, DT, FRUIT_RADIUS, HERO_BASE_SIZE, PATROL_SIZE } from '../sim/constants';
 import { starveTime } from '../sim/sim';
 import { spaceLog2At, timeLog2At } from '../sim/field';
 import { lapseAt, lengthScale, metricAt } from '../sim/metric';
@@ -12,7 +12,8 @@ import { doorTimer, fruitTimers, routeInfo, timeRatioAt } from './analysis';
 import { followCamera, toScreen, toWorld, type Camera } from './camera';
 import { chainSegments, contours, type Region, type Segment } from './contours';
 import { makeParticles, refreshRatios, stepParticles, type Particle } from './particles';
-import { gridCell, HeroGridSolver, screenCoords, type SpaceGrid } from './grid';
+import { coordsAt, gridCell, HeroGridSolver, screenCoords, type SpaceGrid } from './grid';
+import { warpBox, warpDots, type Dots } from './objwarp';
 import { makeSky, makeStarField, SKY_SIZE, SKY_TEXELS, STAR_PIVOT, STAR_SIZE, STAR_SPIN, starAlphaAt } from './sky';
 import { bayer, ditherLevel, pixelArc, pixelLine, TILE_PX } from './pixel';
 import { newSlime, slimePose, stepSlime, type SlimeAnim } from './slime';
@@ -131,6 +132,10 @@ export class Renderer {
   private starField = makeStarField();
   private skyCv: HTMLCanvasElement;
   private skyCtx: CanvasRenderingContext2D;
+  /** 물체를 변환된 좌표로 그릴 때 쓰는 작업 캔버스와, 도트 그림에서 읽어 둔 도트 (그림이 바뀌지 않는 것만) */
+  private objCv: HTMLCanvasElement;
+  private octx: CanvasRenderingContext2D;
+  private dotsOf = new WeakMap<HTMLCanvasElement, Dots>();
   private spaceCv: HTMLCanvasElement;
   private sctx: CanvasRenderingContext2D;
   private holeCv: HTMLCanvasElement;
@@ -168,6 +173,7 @@ export class Renderer {
     [this.layer, this.lctx] = make();
     [this.tint, this.tctx] = make();
     [this.spaceCv, this.sctx] = make();
+    [this.objCv, this.octx] = make();
     [this.skyCv, this.skyCtx] = make();
     [this.holeCv, this.hctx] = make();
     [this.heroCv, this.heroCtx] = make();
@@ -353,10 +359,33 @@ export class Renderer {
     ctx.globalAlpha = 1;
   }
 
-  /** 스프라이트를 가운데 (cx, cy), 크기 (w, h) 화면 픽셀로 그린다 (정수 격자에 맞춤, 최근접 확대) */
-  private sprite(img: HTMLCanvasElement, cx: number, cy: number, w: number, h = w) {
-    const dw = Math.max(1, Math.round(w)), dh = Math.max(1, Math.round(h));
-    this.ctx.drawImage(img, Math.round(cx - dw / 2), Math.round(cy - dh / 2), dw, dh);
+  /**
+   * 물체의 도트 그림을 격자·하늘과 같은 좌표 변환으로 그린다 (objwarp.ts).
+   * 물체는 월드의 (wx, wy) 에 있고 고유 길이로 lw × lh 를 차지한다. 화면 픽셀마다 그 픽셀의 격자 좌표 (U, V) — 격자와 하늘이 쓰는
+   * 바로 그 버퍼 — 가 가리키는 도트를 골라 온다. 그림을 늘이거나 줄여 붙이지 않으므로 도트가 섞이지 않고,
+   * 평탄한 곳에서는 그림 그대로, 밀도 S 인 곳에서는 1 / S 로 눌려(격자가 비스듬하면 함께 기울어) 보인다.
+   * changing: 프레임마다 내용이 바뀌는 그림(주인공)은 도트를 매번 다시 읽는다.
+   */
+  private warped(state: State, cam: Camera, img: HTMLCanvasElement, wx: number, wy: number, lw: number, lh = lw, changing = false) {
+    const { ctx, octx, w, h } = this;
+    const [sx, sy] = toScreen(cam, w, h, wx, wy);
+    const box = warpBox(sx, sy, lw, lh, cam.scale, w, h);
+    const bw = box.x1 - box.x0, bh = box.y1 - box.y0;
+    if (bw <= 0 || bh <= 0) return;
+    let dots = changing ? undefined : this.dotsOf.get(img);
+    if (!dots) {
+      dots = { w: img.width, h: img.height, data: img.getContext('2d')!.getImageData(0, 0, img.width, img.height).data };
+      if (!changing) this.dotsOf.set(img, dots);
+    }
+    const [u0, v0] = coordsAt(this.grid, state.width, state.height, wx, wy);
+    const out = octx.createImageData(bw, bh);
+    if (!warpDots(this.uv, w, dots, u0, v0, lw, lh, box, out.data)) return;
+    if (this.objCv.width < bw || this.objCv.height < bh) {
+      this.objCv.width = Math.max(this.objCv.width, bw);
+      this.objCv.height = Math.max(this.objCv.height, bh);
+    }
+    octx.putImageData(out, 0, 0);
+    ctx.drawImage(this.objCv, 0, 0, bw, bh, box.x0, box.y0, bw, bh);
   }
 
   /**
@@ -476,7 +505,7 @@ export class Renderer {
     this.drawBoxes(state, cam);
     if (view.paused) this.drawPatrolPaths(state, cam);
     this.drawPatrols(state, cam, view);
-    this.drawBodyBits(cam);
+    this.drawBodyBits(state, cam);
     this.drawHero(state, cam);
 
     if (view.paused) {
@@ -874,7 +903,8 @@ export class Renderer {
 
   private drawFruits(state: State, cam: Camera) {
     const { art, w, h } = this;
-    const size = FRUIT_RADIUS * 2 * cam.scale, gr = (FRUIT_RADIUS + 0.12) * cam.scale;
+    // 그림의 고유 크기 (시뮬레이션의 판정 크기와 같은 값). 게이지 고리는 표시라서 변환하지 않는다
+    const size = FRUIT_RADIUS * 2, gr = (FRUIT_RADIUS + 0.12) * cam.scale;
     for (const f of state.fruits) {
       if (f.stage === 'eaten') continue;
       const [x, y] = toScreen(cam, w, h, f.x, f.y);
@@ -882,12 +912,12 @@ export class Renderer {
       if (f.stage === 'seed') {
         const g = 1 - f.growLeft / f.G;
         this.gauge(x, y, gr, g, '#9be870');
-        this.sprite(art.seed[seedStage(g)], x, y, size);
+        this.warped(state, cam, art.seed[seedStage(g)], f.x, f.y, size);
         continue;
       }
       const fresh = f.stage === 'rotten' ? 0 : f.fresh / f.R;
       this.gauge(x, y, gr, fresh, Renderer.freshColor(fresh));
-      this.sprite(art.apple[appleStage(fresh)], x, y, size);
+      this.warped(state, cam, art.apple[appleStage(fresh)], f.x, f.y, size);
     }
   }
 
@@ -930,8 +960,8 @@ export class Renderer {
     const heroSize = heroSizeAt(state, state.hero.x, state.hero.y);
     for (const b of state.boxes) {
       const s = boxSizeAt(state, b, b.x, b.y);
-      const [x, y] = toScreen(cam, w, h, b.x, b.y);
-      this.sprite(art.box[heroSize >= s ? 1 : 0], x, y, s * cam.scale);
+      // 고유 크기 b.base 로 그린다: 화면에서는 판정 크기 s = b.base / S 가 된다
+      this.warped(state, cam, art.box[heroSize >= s ? 1 : 0], b.x, b.y, b.base);
     }
   }
 
@@ -946,19 +976,18 @@ export class Renderer {
   private drawPatrols(state: State, cam: Camera, view: ViewOpts) {
     const { art, w, h } = this;
     for (const p of state.patrols) {
-      const [x, y] = toScreen(cam, w, h, p.x, p.y);
       const frame = view.paused ? 0 : Math.floor(p.dist * 5) & 1;
-      this.sprite(art.patrol[frame], x, y, PATROL_SIZE * 1.25 * cam.scale);
+      this.warped(state, cam, art.patrol[frame], p.x, p.y, PATROL_SIZE * 1.25);
     }
   }
 
   /** 대시 잔상과, 몸에서 떨어져 나간 도트(부스러기) */
-  private drawBodyBits(cam: Camera) {
+  private drawBodyBits(state: State, cam: Camera) {
     const { ctx, w, h } = this;
     for (const g of this.ghosts) {
-      const [x, y] = toScreen(cam, w, h, g.x, g.y);
       ctx.globalAlpha = 0.45 * (g.life / GHOST_LIFE);
-      this.sprite(this.slimeCanvas(g.count, 'ghost'), x, y, g.size * cam.scale);
+      // 잔상도 주인공과 같은 고유 크기의 그림이다 (그 자리의 밀도대로 눌린다)
+      this.warped(state, cam, this.slimeCanvas(g.count, 'ghost'), g.x, g.y, HERO_BASE_SIZE);
     }
     ctx.globalAlpha = 1;
     for (const c of this.crumbs) {
@@ -978,7 +1007,6 @@ export class Renderer {
     if (this.scattered) return;
     const { heroCtx: c, w, h } = this;
     const hero = state.hero;
-    const size = heroSizeAt(state, hero.x, hero.y) * cam.scale;
     const pose = slimePose(this.slime, state.status);
     const count = slimeCount(hero.body);
     const f = slimeFace(count);
@@ -1030,9 +1058,9 @@ export class Renderer {
       c.fillRect(mx, f.mouthY + ly, f.mouthW, 1 + Math.round(pose.mouth * (big ? 2 : 1))); // 먹을 때 벌어지는 입
     }
     c.globalCompositeOperation = 'source-over';
-    const [x, y] = toScreen(cam, w, h, hero.x, hero.y);
     this.ctx.globalAlpha = 1;
-    this.sprite(this.heroCv, x, y, size * pose.scaleX, size * pose.scaleY);
+    // 고유 크기 HERO_BASE_SIZE 의 그림을 변환된 좌표에서 그린다: 화면에서는 판정 크기(고유 크기 / S)가 되고, 찌그러짐(용수철)은 고유 크기에 곱한다
+    this.warped(state, cam, this.heroCv, hero.x, hero.y, HERO_BASE_SIZE * pose.scaleX, HERO_BASE_SIZE * pose.scaleY, true);
   }
 
   // ---------- 분석 모드 ----------
