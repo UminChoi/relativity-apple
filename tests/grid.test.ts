@@ -258,7 +258,9 @@ describe('렌더러', () => {
   });
 
   it('격자는 화면이 아니라 월드 좌표로 계산한다: 픽셀의 월드 좌표에서 격자 좌표를 읽고, 주인공 위치는 쓰지 않는다', () => {
-    expect(body).toMatch(/gridCoords\(grid, wx, wy\)/);
+    // 화면 픽셀마다의 격자 좌표는 카메라로 구한 월드 좌표에서 읽는다 (배경의 하늘과 함께 쓰는 한 벌의 값)
+    expect(body).toMatch(/screenCoords\(this\.grid, state\.width, state\.height, cam, w, h, this\.uv\)/);
+    expect(body).toMatch(/gridCell\(uv\[p\]\)/);
     expect(body).toMatch(/cam\.cx/);
     expect(body).not.toMatch(/hero/);
     // 색은 한 가지, 선은 한 종류

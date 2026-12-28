@@ -12,7 +12,8 @@ import { doorTimer, fruitTimers, routeInfo, timeRatioAt } from './analysis';
 import { followCamera, toScreen, toWorld, type Camera } from './camera';
 import { chainSegments, contours, type Region, type Segment } from './contours';
 import { makeParticles, refreshRatios, stepParticles, type Particle } from './particles';
-import { gridCell, gridCoords, gridKey, spaceGrid, type SpaceGrid } from './grid';
+import { gridCell, gridKey, screenCoords, spaceGrid, type SpaceGrid } from './grid';
+import { makeSky, makeStarField, SKY_SIZE, SKY_TEXELS, STAR_PIVOT, STAR_SIZE, STAR_SPIN, starAlphaAt } from './sky';
 import { bayer, ditherLevel, pixelArc, pixelLine, TILE_PX } from './pixel';
 import { newSlime, slimePose, stepSlime, type SlimeAnim } from './slime';
 import {
@@ -35,6 +36,10 @@ const LEVEL_INSET = 0.03;
 const TIME_SOFT = 0.8;
 /** 시간 등고선의 농도: 평소 / 정지 중 */
 const TIME_LINE = 0.3, TIME_LINE_PAUSED = 0.75;
+/** 배경의 하늘이 바닥 위에서 비쳐 보이는 정도 (허공에서는 1) */
+const SKY_ON_FLOOR = 0.8;
+/** 별의 색 */
+const STAR_COLOR = [207, 216, 255];
 /** 공간 격자선의 색 [r, g, b] 과 농도 (평소 / 정지 중). 선은 이 한 종류뿐이다 */
 const GRID_COLOR = [143, 240, 180], GRID_ALPHA = 0.14, GRID_ALPHA_PAUSED = 0.28;
 /** 레벨 시작 때 밝아지는 시간 (초) */
@@ -119,6 +124,13 @@ export class Renderer {
   /** 공간 격자의 거리 함수 (장이 바뀔 때만 다시 푼다) */
   private grid: SpaceGrid = { u: null, v: null };
   private gridOf = '';
+  /** 화면 픽셀마다의 격자 좌표 (U, V). 격자선과 배경의 하늘이 함께 쓴다 */
+  private uv = new Float32Array(0);
+  /** 배경의 하늘 그림과 별 그림 (sky.ts) */
+  private sky = makeSky();
+  private starField = makeStarField();
+  private skyCv: HTMLCanvasElement;
+  private skyCtx: CanvasRenderingContext2D;
   private spaceCv: HTMLCanvasElement;
   private sctx: CanvasRenderingContext2D;
   private holeCv: HTMLCanvasElement;
@@ -156,6 +168,7 @@ export class Renderer {
     [this.layer, this.lctx] = make();
     [this.tint, this.tctx] = make();
     [this.spaceCv, this.sctx] = make();
+    [this.skyCv, this.skyCtx] = make();
     [this.holeCv, this.hctx] = make();
     [this.heroCv, this.heroCtx] = make();
     [this.textCv, this.textCtx] = make(true);
@@ -424,11 +437,12 @@ export class Renderer {
     ctx.globalAlpha = 1;
     ctx.fillStyle = COLOR_BG;
     ctx.fillRect(0, 0, w, h);
-    this.drawStars(this.animT, cam);
 
-    // 겹치는 순서 (아래 → 위): 바닥·벽 → 시간장(색조, 등고선) → 공간장(격자) → 블랙홀 → 물체
+    // 겹치는 순서 (아래 → 위): 바닥·벽 → 시간 색조 → 배경의 하늘(공간 왜곡대로 변형) → 시간 등고선 → 공간장(격자) → 블랙홀 → 물체
     this.drawGround(state, cam);
     ctx.drawImage(this.layer, 0, 0);
+    this.updateCoords(state, cam);
+    this.drawSky(state, cam);
 
     const heroLogT = timeLog2At(state, state.hero.x, state.hero.y);
     // 등고선은 맵 안에서만 그린다 (허공 위에 선이 떠 있지 않게)
@@ -584,13 +598,7 @@ export class Renderer {
    * 밀도가 높은 곳에서는 선이 촘촘해지고 휜다. 평탄한 레벨에서는 타일 경계와 겹치는 정사각 격자다. 바닥 위에만 그린다.
    */
   private drawGrid(state: State, cam: Camera, paused: boolean) {
-    const { ctx, sctx, w, h } = this;
-    const key = gridKey(state);
-    if (key !== this.gridOf) {
-      this.grid = spaceGrid(state);
-      this.gridOf = key;
-    }
-    const grid = this.grid;
+    const { ctx, sctx, w, h, uv } = this;
     if (this.spaceCv.width !== w || this.spaceCv.height !== h) {
       this.spaceCv.width = w;
       this.spaceCv.height = h;
@@ -599,26 +607,19 @@ export class Renderer {
     const data = img.data;
     // 많이 축소하면 선이 빽빽해지므로 옅게 한다
     const alpha = Math.round(255 * (paused ? GRID_ALPHA_PAUSED : GRID_ALPHA) * Math.min(1, cam.scale / 14));
-    // 바로 위 줄의 칸 번호 (맵 밖은 NaN: 선을 긋지 않는다)
-    const upU = new Float64Array(w).fill(NaN), upV = new Float64Array(w).fill(NaN);
     let any = false;
     for (let y = 0; y < h; y++) {
       const wy = (y + 0.5 - h / 2) / cam.scale + cam.cy;
-      const rowIn = wy >= 0 && wy < state.height;
-      let leftU = NaN, leftV = NaN;
+      if (wy < 0 || wy >= state.height) continue;
       const tj = Math.floor(wy);
       for (let x = 0; x < w; x++) {
-        const wx = (x + 0.5 - w / 2) / cam.scale + cam.cx;
-        if (!rowIn || wx < 0 || wx >= state.width) {
-          leftU = leftV = upU[x] = upV[x] = NaN;
-          continue;
-        }
-        const [gu, gv] = gridCoords(grid, wx, wy);
-        const cu = gridCell(gu), cv = gridCell(gv);
-        const line = (cu !== leftU && leftU === leftU) || (cu !== upU[x] && upU[x] === upU[x]) || (cv !== leftV && leftV === leftV) || (cv !== upV[x] && upV[x] === upV[x]);
-        leftU = upU[x] = cu;
-        leftV = upV[x] = cv;
+        const p = (y * w + x) * 2;
+        const cu = gridCell(uv[p]), cv = gridCell(uv[p + 1]);
+        // 왼쪽·위쪽 픽셀과 칸 번호가 다르면 그 사이로 격자선이 지난다
+        const line = (x > 0 && (gridCell(uv[p - 2]) !== cu || gridCell(uv[p - 1]) !== cv)) || (y > 0 && (gridCell(uv[p - 2 * w]) !== cu || gridCell(uv[p - 2 * w + 1]) !== cv));
         if (!line) continue;
+        const wx = (x + 0.5 - w / 2) / cam.scale + cam.cx;
+        if (wx < 0 || wx >= state.width) continue;
         // 바닥 위에만 긋는다 (허공과 벽은 비워 둔다)
         const ti = Math.floor(wx), ch = tileChar(state, ti, tj);
         if (isVoid(ch)) continue;
@@ -635,6 +636,79 @@ export class Renderer {
     if (!any) return;
     sctx.putImageData(img, 0, 0);
     ctx.drawImage(this.spaceCv, 0, 0);
+  }
+
+  /** 화면 픽셀마다의 격자 좌표 (U, V) 를 구해 둔다. 장이 바뀌었으면 거리 함수부터 다시 푼다. */
+  private updateCoords(state: State, cam: Camera) {
+    const { w, h } = this;
+    const key = gridKey(state);
+    if (key !== this.gridOf) {
+      this.grid = spaceGrid(state);
+      this.gridOf = key;
+    }
+    if (this.uv.length !== w * h * 2) this.uv = new Float32Array(w * h * 2);
+    screenCoords(this.grid, state.width, state.height, cam, w, h, this.uv);
+  }
+
+  /**
+   * 배경의 하늘 (sky.ts): 별, 성운, 은하, 행성. 화면 픽셀마다 그 자리의 격자 좌표 (U, V) 에 있는 하늘 텍셀을 그대로 가져온다(최근접).
+   * 격자와 같은 좌표라, 하늘 그림은 격자 칸과 똑같이 눌리고 휜다: 밀도가 높은 곳에서는 1 / S 로 작아 보이고 평탄한 곳에서는 그림 그대로다.
+   * 하늘은 월드에 붙어 있고(별만 하늘 좌표 안에서 천천히 돈다), 허공에서는 그대로, 바닥 위에서는 옅게 비쳐 보인다. 벽에는 그리지 않는다.
+   */
+  private drawSky(state: State, cam: Camera) {
+    const { ctx, skyCtx, w, h, uv, sky, starField } = this;
+    if (this.skyCv.width !== w || this.skyCv.height !== h) {
+      this.skyCv.width = w;
+      this.skyCv.height = h;
+    }
+    const img = skyCtx.createImageData(w, h);
+    const data = img.data;
+    const t = this.animT;
+    const ang = -STAR_SPIN * t, cos = Math.cos(ang), sin = Math.sin(ang);
+    const [pu, pv] = STAR_PIVOT;
+    for (let y = 0; y < h; y++) {
+      const wy = (y + 0.5 - h / 2) / cam.scale + cam.cy;
+      const tj = Math.floor(wy);
+      for (let x = 0; x < w; x++) {
+        const p = (y * w + x) * 2;
+        const u = uv[p], v = uv[p + 1];
+        let r: number, g: number, b: number, a: number;
+        const si = ((Math.floor(v * SKY_TEXELS) & (SKY_SIZE - 1)) * SKY_SIZE + (Math.floor(u * SKY_TEXELS) & (SKY_SIZE - 1))) * 4;
+        if (sky[si + 3] > 0) {
+          r = sky[si];
+          g = sky[si + 1];
+          b = sky[si + 2];
+          a = sky[si + 3];
+        } else {
+          // 별: 하늘 좌표 안에서 천천히 돈 자리의 별 그림을 읽는다
+          const du = u - pu, dv = v - pv;
+          const sx = Math.floor((pu + du * cos - dv * sin) * SKY_TEXELS) & (STAR_SIZE - 1), sy = Math.floor((pv + du * sin + dv * cos) * SKY_TEXELS) & (STAR_SIZE - 1);
+          const k = (sy * STAR_SIZE + sx) * 2;
+          if (starField[k] === 0) continue;
+          r = STAR_COLOR[0];
+          g = STAR_COLOR[1];
+          b = STAR_COLOR[2];
+          a = starAlphaAt(starField[k], starField[k + 1], t);
+        }
+        // 허공(맵 밖 포함)에서는 그대로, 바닥 위에서는 옅게, 벽에는 그리지 않는다
+        const wx = (x + 0.5 - w / 2) / cam.scale + cam.cx;
+        if (wx >= 0 && wx < state.width && wy >= 0 && wy < state.height) {
+          const ti = Math.floor(wx), ch = tileChar(state, ti, tj);
+          if (!isVoid(ch)) {
+            const solid = tileSolid(ch, ti, tj);
+            if (solid && wx >= solid.x0 && wx < solid.x1 && wy >= solid.y0 && wy < solid.y1) continue;
+            a *= SKY_ON_FLOOR;
+          }
+        }
+        const k = (y * w + x) * 4;
+        data[k] = r;
+        data[k + 1] = g;
+        data[k + 2] = b;
+        data[k + 3] = a;
+      }
+    }
+    skyCtx.putImageData(img, 0, 0);
+    ctx.drawImage(this.skyCv, 0, 0);
   }
 
   /** 블랙홀: 지평선 안쪽은 검은 원, 그 둘레에 소용돌이치는 밝은 원반 (디더링) */

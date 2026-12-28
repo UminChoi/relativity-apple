@@ -105,6 +105,47 @@ export function gridCoords(g: SpaceGrid, x: number, y: number): [number, number]
   return [g.u ? sampleField(g.u, x, y) : x, g.v ? sampleField(g.v, x, y) : y];
 }
 
+/**
+ * 맵 밖까지 이어 붙인 격자 좌표: 맵 안은 gridCoords 와 같고, 맵 밖은 가장자리 값에서 좌표 거리만큼 더 나아간다(맵 밖은 평탄하게 잇는다).
+ * 배경의 하늘이 화면 전체에서 이 좌표로 그려진다.
+ */
+export function coordsAt(g: SpaceGrid, mapW: number, mapH: number, x: number, y: number): [number, number] {
+  if (!g.u || !g.v) return [x, y];
+  const cx = Math.max(0, Math.min(mapW, x)), cy = Math.max(0, Math.min(mapH, y));
+  return [sampleField(g.u, cx, cy) + (x - cx), sampleField(g.v, cx, cy) + (y - cy)];
+}
+
+/**
+ * 화면의 모든 픽셀의 격자 좌표를 한꺼번에 구한다 (픽셀 중심의 월드 좌표에서 coordsAt). out[2k] = U, out[2k + 1] = V, k = y × w + x.
+ * 격자선과 배경의 하늘이 이 한 벌의 값을 함께 쓴다: 같은 변환이다.
+ */
+export function screenCoords(g: SpaceGrid, mapW: number, mapH: number, cam: { cx: number; cy: number; scale: number }, w: number, h: number, out: Float32Array): void {
+  const u = g.u, v = g.v;
+  let k = 0;
+  for (let py = 0; py < h; py++) {
+    const wy = (py + 0.5 - h / 2) / cam.scale + cam.cy;
+    if (!u || !v) {
+      for (let px = 0; px < w; px++) {
+        out[k++] = (px + 0.5 - w / 2) / cam.scale + cam.cx;
+        out[k++] = wy;
+      }
+      continue;
+    }
+    const cy = wy < 0 ? 0 : wy > mapH ? mapH : wy;
+    const gy = Math.min(u.ny - 1, cy / u.step), j = Math.min(u.ny - 2, Math.floor(gy)), ty = gy - j;
+    const row = j * u.nx;
+    for (let px = 0; px < w; px++) {
+      const wx = (px + 0.5 - w / 2) / cam.scale + cam.cx;
+      const cx = wx < 0 ? 0 : wx > mapW ? mapW : wx;
+      const gx = Math.min(u.nx - 1, cx / u.step), i = Math.min(u.nx - 2, Math.floor(gx)), tx = gx - i;
+      const a = row + i, b = a + u.nx;
+      const w00 = (1 - tx) * (1 - ty), w10 = tx * (1 - ty), w01 = (1 - tx) * ty, w11 = tx * ty;
+      out[k++] = u.data[a] * w00 + u.data[a + 1] * w10 + u.data[b] * w01 + u.data[b + 1] * w11 + (wx - cx);
+      out[k++] = v.data[a] * w00 + v.data[a + 1] * w10 + v.data[b] * w01 + v.data[b + 1] * w11 + (wy - cy);
+    }
+  }
+}
+
 /** 격자 칸 번호: 같은 번호인 점들은 같은 두 격자선 사이에 있다. 이웃한 화면 픽셀의 번호가 다르면 그 사이로 격자선이 지난다. */
 export const gridCell = (value: number): number => Math.floor(value / GRID_SPACING + 1e-9);
 
