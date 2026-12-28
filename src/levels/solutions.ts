@@ -17,6 +17,8 @@ export const SOLUTIONS: Record<number, string> = {
   13: 'UR1 R45 UR1 R2 UR381 DR13 R66 UR1 R27',
   14: 'DR44 R59 UR99 U3 W30 DR7 R32 DR1 R17 L49 UL8 L1 W30 DL96 D8 L57 UL43 L10',
   15: 'R260 W341 UL162 L114',
+  16: 'R!1 R35 R!1 R96',
+  17: 'R283 R!1 R21',
 };
 
 /** 의도된 틀린 경로 입력열 (실패해야 함) */
@@ -26,9 +28,10 @@ export const WRONG_PATHS: { level: number; name: string; inputs: string }[] = [
   { level: 3, name: '가운데 직선', inputs: 'R340' },
   { level: 3, name: '가운데 옆줄(y=4.5)', inputs: 'UR17 R348' },
   { level: 4, name: '씨앗부터 기다림', inputs: 'R72 W55' },
+  { level: 4, name: '사과를 먹고 씨앗 옆에서 기다림(굶음)', inputs: 'L67 R199 W758' },
   { level: 5, name: '위쪽 직선', inputs: 'R13 W77 R372 W408' },
   { level: 6, name: '틈으로 가지 않음', inputs: 'R117 W364' },
-  { level: 7, name: '상자를 밀지 않음', inputs: 'UR27 R98 DR7 D14 R50 W1605' },
+  { level: 7, name: '상자를 밀지 않음', inputs: 'UR27 R98 DR7 D14 R50 W525' },
   { level: 8, name: '되돌리지 않고 출발', inputs: 'UR17 R12 D7 W724 DR7 R94' },
   { level: 8, name: '켜 둔 채 씨앗 옆으로', inputs: 'UR17 R12 DR17 R168 D36 DL17 L48' },
   { level: 9, name: '가까운 사과부터', inputs: 'L77 R116' },
@@ -43,6 +46,13 @@ export const WRONG_PATHS: { level: number; name: string; inputs: string }[] = [
   { level: 13, name: '벽에 붙지 않고 위쪽으로', inputs: 'UR1 R45 UR1 R160' },
   { level: 14, name: '씨앗부터 기다림', inputs: 'W481 L12 DR47' },
   { level: 14, name: '돌아올 때 토글을 다시 밟지 않음', inputs: 'DR44 R59 UR99 U3 W30 DR7 R32 DR1 R17 L49 DL14 L10 DL35 UL14 L31 W396' },
-  { level: 15, name: '멀리서 씨앗을 기다림', inputs: 'UR32 U43 W976' },
+  { level: 15, name: '멀리서 씨앗을 기다림', inputs: 'UR32 U43 W826' },
   { level: 15, name: '싹이 튼 뒤에도 깊은 곳에 머묾', inputs: 'R260 W461 UL8' },
+  { level: 15, name: '먹고 바로 나와 씨앗 옆에서 기다림(굶음)', inputs: 'R260 UL162 L111 W615' },
+  { level: 16, name: '대시 안 씀(걷기만)', inputs: 'R181' },
+  { level: 16, name: '그냥 기다림', inputs: 'W181' },
+  { level: 17, name: '대시 안 씀(걷기만)', inputs: 'R301' },
+  { level: 17, name: '처음부터 대시', inputs: 'R!1 R225' },
+  { level: 17, name: '너무 일찍 대시(몸 30%)', inputs: 'R211 R!1 R35' },
+  { level: 17, name: '그냥 기다림', inputs: 'W301' },
 ];

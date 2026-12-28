@@ -57,6 +57,9 @@ let drawnHero: [number, number] = [0, 0];
 const CAMERA_RETURN = 16;
 /** 개발용 훅의 정답 재생 위치 */
 let replayPos = 0;
+/** 개발용 훅: 정답 대신 재생할 입력열 (없으면 저장된 정답) */
+let replayInputs: string | null = null;
+const replaySource = () => decodeInputs(replayInputs ?? SOLUTIONS[LEVELS[levelIndex].id] ?? '');
 
 function startLevel(i: number) {
   levelIndex = Math.max(0, Math.min(LEVELS.length - 1, i));
@@ -67,7 +70,9 @@ function startLevel(i: number) {
   acc = 0;
   endTimer = 0;
   replayPos = 0;
+  replayInputs = null;
   prevPose = null;
+  input?.clearDash();
   setPaused(false);
   panX = panY = 0;
   zoom = 1;
@@ -148,7 +153,7 @@ const input = new InputState(canvas, {
 });
 
 function failText(s: State) {
-  return s.failReason === 'patrol' ? '부딪혔다' : '사과가 썩었다';
+  return s.failReason === 'patrol' ? '부딪혔다' : s.failReason === 'starved' ? '굶어서 흩어졌다' : '사과가 썩었다';
 }
 
 /** 재개 뒤 정지 중에 옮긴 카메라를 미끄러지듯 원래 자리로 돌린다 */
@@ -175,7 +180,7 @@ function update(dt: number) {
     while (acc >= DT && state.status === 'playing') {
       prevPose = capturePose(state);
       const before = snapshot(state);
-      step(state, input.dir());
+      step(state, input.take());
       renderer.stepped(state);
       for (const e of diffEvents(before, state)) sfx.play(e);
       acc -= DT;
@@ -266,7 +271,10 @@ requestAnimationFrame(frame);
   get view() {
     return { panX, panY, zoom };
   },
-  start: startLevel,
+  start(i: number, inputs?: string) {
+    startLevel(i);
+    replayInputs = inputs ?? null;
+  },
   pause: setPaused,
   select() {
     mode = 'select';
@@ -275,9 +283,9 @@ requestAnimationFrame(frame);
   setAuto(v: boolean) {
     auto = v;
   },
-  /** 저장된 정답 입력열을 이어서 n번째 스텝까지 즉시 실행 */
+  /** 저장된 정답 입력열(또는 start 에 준 입력열)을 이어서 n번째 스텝까지 즉시 실행 */
   replay(n: number) {
-    const ins = decodeInputs(SOLUTIONS[LEVELS[levelIndex].id] ?? '');
+    const ins = replaySource();
     for (; replayPos < n && replayPos < ins.length && state.status === 'playing'; replayPos++) {
       step(state, ins[replayPos]);
       renderer.stepped(state);
@@ -288,12 +296,13 @@ requestAnimationFrame(frame);
     }
     return state.status;
   },
-  /** 영상 캡처용: 수동 진행 중 화면 시계와 카메라 복귀만 dt초 진행 */
+  /** 영상 캡처용: 수동 진행 중 화면 시계와 카메라 복귀(레벨이 끝난 뒤에는 끝난 뒤의 애니메이션)만 dt초 진행 */
   tick(dt: number) {
     clock += dt;
     returnCamera(dt);
+    if (mode === 'play' && state.status !== 'playing') renderer.idle(state, dt);
   },
   solutionLength() {
-    return decodeInputs(SOLUTIONS[LEVELS[levelIndex].id] ?? '').length;
+    return replaySource().length;
   },
 };

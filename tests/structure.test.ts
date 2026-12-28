@@ -64,11 +64,12 @@ describe('구조', () => {
     }
   });
 
-  it('입력은 방향 {dx, dy}(-1, 0, 1)뿐이고 입력열 표기는 왕복 변환된다', () => {
+  it('입력은 방향 {dx, dy}(-1, 0, 1)와 대시 여부뿐이고 입력열 표기는 왕복 변환된다', () => {
     for (const level of LEVELS) {
       const inputs = decodeInputs(SOLUTIONS[level.id]);
       for (const i of inputs) {
-        expect(Object.keys(i).sort()).toEqual(['dx', 'dy']);
+        expect(Object.keys(i).filter((k) => k !== 'dash').sort()).toEqual(['dx', 'dy']);
+        if ('dash' in i) expect(i.dash).toBe(true);
         expect([-1, 0, 1]).toContain(i.dx);
         expect([-1, 0, 1]).toContain(i.dy);
       }

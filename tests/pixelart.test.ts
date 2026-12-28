@@ -136,3 +136,97 @@ describe('픽셀 선·원·디더링', () => {
     expect(ditherLevel(1, 10, 1, 2)).toBe(1);
   });
 });
+
+// ---------- 분해(배고픔)의 도트 그림 ----------
+import { maskConnected, SLIME_FULL, SLIME_MIN, SLIME_ORDER, slimeCount, slimeFace, slimeMask, slimeRows, slimeSprite } from '../src/render/sprites';
+
+describe('분해되는 슬라임의 도트', () => {
+  const size = (m: Uint8Array) => m.reduce((a, b) => a + b, 0);
+  /** 몸의 가로·세로 폭 (도트) */
+  const extent = (m: Uint8Array) => {
+    let x0 = 16, x1 = -1, y0 = 16, y1 = -1;
+    m.forEach((on, i) => {
+      if (!on) return;
+      const x = i % 16, y = (i - x) / 16;
+      x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+    });
+    return [x1 - x0 + 1, y1 - y0 + 1];
+  };
+
+  it('온전한 몸은 원래 그림 그대로이고, 도트는 하나씩 떨어진다 (단계 수 = 떨어지는 도트 수, 200개 이상)', () => {
+    expect(slimeRows(SLIME_FULL)).toEqual(SLIME_BODY);
+    expect(SLIME_ORDER.length).toBe(SLIME_FULL - SLIME_MIN);
+    expect(SLIME_ORDER.length).toBeGreaterThan(200);
+    expect(new Set(SLIME_ORDER).size).toBe(SLIME_ORDER.length);
+    for (let c = SLIME_FULL; c >= SLIME_MIN; c--) expect(size(slimeMask(c))).toBe(c);
+  });
+
+  it('떨어지는 것은 언제나 가장자리 도트이고, 몸은 늘 한 덩어리다', () => {
+    for (let c = SLIME_FULL; c > SLIME_MIN; c--) {
+      const m = slimeMask(c);
+      const i = SLIME_ORDER[SLIME_FULL - c];
+      const x = i % 16, y = (i - x) / 16;
+      const edge = [[x - 1, y], [x + 1, y], [x, y - 1], [x, y + 1]].some(([a, b]) => a < 0 || b < 0 || a > 15 || b > 15 || !m[b * 16 + a]);
+      expect(m[i], `count ${c}`).toBe(1);
+      expect(edge, `count ${c}`).toBe(true);
+      expect(maskConnected(slimeMask(c - 1)), `count ${c - 1}`).toBe(true);
+    }
+  });
+
+  it('작아질수록 둥글어진다: 모서리부터 떨어지고, 가로·세로 폭이 함께 줄어 끝까지 비슷하다', () => {
+    // 처음 떨어지는 도트 20개는 모두 중심에서 7.5 넘게 떨어진 모서리 쪽
+    for (const i of SLIME_ORDER.slice(0, 20)) expect(Math.hypot((i % 16) - 7.5, Math.floor(i / 16) - 7.5)).toBeGreaterThan(7.5);
+    let prev = 16;
+    for (const body of [1, 0.8, 0.6, 0.4, 0.2, 0]) {
+      const m = slimeMask(slimeCount(body));
+      const [w, h] = extent(m);
+      expect(Math.abs(w - h), `body ${body}`).toBeLessThanOrEqual(2);
+      expect(Math.max(w, h)).toBeLessThanOrEqual(prev);
+      prev = Math.max(w, h);
+      // 원에 가까움: 도트 수가 같은 원의 지름과 폭이 2도트 이내
+      if (body < 1) expect(Math.abs(Math.max(w, h) - 2 * Math.sqrt(size(m) / Math.PI)), `body ${body}`).toBeLessThan(2.5);
+    }
+    expect(extent(slimeMask(SLIME_MIN))[0]).toBeLessThanOrEqual(7);
+  });
+
+  it('몸의 양 → 도트 수는 비례한다 (1 → 전부, 0 → 최소)', () => {
+    expect(slimeCount(1)).toBe(SLIME_FULL);
+    expect(slimeCount(0)).toBe(SLIME_MIN);
+    expect(slimeCount(-1)).toBe(SLIME_MIN);
+    expect(slimeCount(0.5)).toBe(Math.round((SLIME_FULL + SLIME_MIN) / 2));
+    for (let b = 0; b < 1; b += 0.01) expect(slimeCount(b + 0.01)).toBeGreaterThanOrEqual(slimeCount(b));
+  });
+
+  it('도트 그림은 16×16 그대로다 (확대·축소 없음). 가장자리는 늘 테두리 색이다', () => {
+    for (const c of [SLIME_FULL, 180, 120, 60, SLIME_MIN]) {
+      const s = slimeSprite(c);
+      expect([s.w, s.h]).toEqual([16, 16]);
+      let opaque = 0;
+      for (let i = 3; i < s.data.length; i += 4) if (s.data[i]) opaque++;
+      expect(opaque).toBe(c);
+      const rows = slimeRows(c), m = slimeMask(c);
+      rows.forEach((row, y) => [...row].forEach((ch, x) => {
+        if (ch === '.') return;
+        const edge = [[x - 1, y], [x + 1, y], [x, y - 1], [x, y + 1]].some(([a, b]) => a < 0 || b < 0 || a > 15 || b > 15 || !m[b * 16 + a]);
+        expect(ch === 'd', `count ${c} (${x},${y})`).toBe(edge);
+      }));
+    }
+    // 렌더러는 분해로 줄어든 몸을 그릴 때 slimeCount → 도트 그림을 쓴다
+    const src = stripComments(read('../src/render/renderer.ts'));
+    expect(src).toMatch(/slimeCanvas\(count,/);
+    expect(src).toMatch(/slimeCount\(hero\.body\)/);
+  });
+
+  it('얼굴: 온전할 때는 원래 자리, 작아지면 눈이 작아지고 몸 안쪽에 놓인다', () => {
+    expect(slimeFace(SLIME_FULL)).toEqual({ leftX: 3, rightX: 10, eyeY: 5, eyeW: 3, eyeH: 4, mouthY: 11, mouthW: 4 });
+    let prevW = 3;
+    for (let c = SLIME_FULL; c >= SLIME_MIN; c--) {
+      const f = slimeFace(c), m = slimeMask(c);
+      expect(f.eyeW).toBeLessThanOrEqual(prevW);
+      prevW = f.eyeW;
+      expect(f.rightX, `count ${c}`).toBeGreaterThanOrEqual(f.leftX + f.eyeW + 1); // 두 눈 사이가 한 칸 이상
+      for (const ex of [f.leftX, f.rightX]) expect(m[f.eyeY * 16 + ex], `count ${c}`).toBe(1);
+    }
+    expect(slimeFace(SLIME_MIN).eyeW).toBe(1);
+  });
+});

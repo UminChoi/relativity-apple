@@ -30,6 +30,21 @@ export const HERO_SPEED = 5;
  */
 export const LIGHT_SPEED = Infinity;
 
+/**
+ * 분해(배고픔): 주인공의 몸(body, 1 = 온전)이 주인공 고유시간으로 이만큼(초) 지나면 0 이 된다. 0 이하면 게임 오버.
+ * 레벨의 hunger.time 으로 레벨마다 바꿀 수 있다.
+ */
+export const HUNGER_TIME = 12;
+/** 사과 하나를 먹었을 때 회복되는 몸의 양 (1 = 완전히 회복). 레벨의 hunger.restore 로 바꿀 수 있다. */
+export const HUNGER_RESTORE = 1;
+
+/** 대시 한 번에 즉시 분해되는 몸의 양 */
+export const DASH_COST = 0.25;
+/** 대시가 유지되는 시간 (주인공 고유시간, 초). 이 동안은 몸이 0 이하여도 죽지 않는다(유예). */
+export const DASH_TIME = 0.6;
+/** 대시 직후에 더해지는 고유 속력 = DASH_BOOST × HERO_SPEED. 이후 (남은 시간 / DASH_TIME)² 에 비례해 0 으로 줄어든다. */
+export const DASH_BOOST = 3;
+
 /** 균열 판정: 몸 면적 중 바닥 위에 있어야 하는 최소 비율 */
 export const SUPPORT_FRACTION = 1 / 3;
 

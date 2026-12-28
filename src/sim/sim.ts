@@ -1,8 +1,8 @@
 // 시뮬레이션 본체: createState(level), step(state, input).
 // DOM·시계에 의존하지 않는다. 같은 입력열은 항상 같은 결과를 낸다.
-import { CORNER_NUDGE, DT, EPS, HOLE_U_MAX, MIN_FALLOFF, SWITCH_BLEND_TIME } from './constants';
+import { CORNER_NUDGE, DASH_BOOST, DASH_COST, DASH_TIME, DT, EPS, HERO_SPEED, HOLE_U_MAX, HUNGER_RESTORE, HUNGER_TIME, MIN_FALLOFF, SWITCH_BLEND_TIME } from './constants';
 import { makeSourceStates, smoothstep } from './field';
-import { coordTimeStep, heroStep, properTimeAt } from './metric';
+import { coordTimeStep, coordVelocity, heroStep, metricAt, properTimeAt } from './metric';
 import type { Door, Input, Level, Patrol, SourceState, State } from './types';
 import {
   boxFreeAt,
@@ -38,7 +38,7 @@ export function createState(level: Level): State {
     tiles,
     timeSrc: makeSourceStates(level.time),
     spaceSrc: makeSourceStates(level.space),
-    hero: { x: 1.5, y: 1.5, dirX: 1, dirY: 0, moving: false },
+    hero: { x: 1.5, y: 1.5, dirX: 1, dirY: 0, moving: false, body: Math.max(0, Math.min(1, level.hunger?.start ?? 1)), dash: 0, dashX: 1, dashY: 0 },
     fruits: [],
     doors: [],
     patrols: [],
@@ -339,17 +339,55 @@ function nudge(state: State, axis: 'x' | 'y', delta: number) {
   }
 }
 
+/** 대시가 유지되는 스텝 수 */
+export const DASH_STEPS = Math.round(DASH_TIME / DT);
+
+/** 대시로 더해지는 고유 속력: 남은 스텝이 left 일 때. 처음에 DASH_BOOST × HERO_SPEED, 끝에서 0 (제곱으로 감속) */
+export function dashSpeed(left: number): number {
+  const k = Math.max(0, left) / DASH_STEPS;
+  return DASH_BOOST * HERO_SPEED * k * k;
+}
+
+/** 분해 속도 (몸/초, 주인공 고유시간 기준) */
+export const hungerRate = (level: Level): number => 1 / (level.hunger?.time ?? HUNGER_TIME);
+
+/** 지금 몸으로 버틸 수 있는 주인공 고유시간 (초) */
+export const starveTime = (state: State): number => state.hero.body / hungerRate(state.level);
+
+/** 대시 시작: 몸이 DASH_COST 만큼 즉시 분해되고, 이동 입력 방향(없으면 마지막 이동 방향)으로 속도가 더해진다 */
+function startDash(state: State, input: Input) {
+  const h = state.hero;
+  if (!input.dash || !state.level.dash || h.dash > 0) return;
+  const dx = Math.sign(input.dx) || 0, dy = Math.sign(input.dy) || 0;
+  const [ux, uy] = dx !== 0 || dy !== 0 ? [dx, dy] : [h.dirX, h.dirY];
+  const n = Math.hypot(ux, uy);
+  if (!(n > 0)) return;
+  h.dashX = ux / n;
+  h.dashY = uy / n;
+  h.dash = DASH_STEPS;
+  h.body = Math.max(0, h.body - DASH_COST);
+}
+
 function moveHero(state: State, input: Input) {
   const dx = Math.sign(input.dx), dy = Math.sign(input.dy);
   const h = state.hero;
-  h.moving = dx !== 0 || dy !== 0;
+  h.moving = dx !== 0 || dy !== 0 || h.dash > 0;
   if (!h.moving) return;
-  h.dirX = dx;
-  h.dirY = dy;
+  if (dx !== 0 || dy !== 0) {
+    h.dirX = dx;
+    h.dirY = dy;
+  }
   // 고유 속력이 일정: 현재 위치의 계량 g_ij 로 g_ij v^i v^j = HERO_SPEED² 이 되는 좌표 속도로 움직인다
-  const [mx, my] = heroStep(state, h.x, h.y, dx, dy);
-  moveAxis(state, 'x', mx, dy);
-  moveAxis(state, 'y', my, dx);
+  let [mx, my] = heroStep(state, h.x, h.y, dx, dy);
+  if (h.dash > 0) {
+    // 대시: 대시 방향으로 고유 속력 dashSpeed 가 걷는 속도에 더해진다 (같은 계량으로 좌표 속도로 바꾼다)
+    const [vx, vy] = coordVelocity(metricAt(state, h.x, h.y), h.dashX, h.dashY, dashSpeed(h.dash));
+    mx += vx * DT;
+    my += vy * DT;
+    h.dash--;
+  }
+  moveAxis(state, 'x', mx, Math.sign(my));
+  moveAxis(state, 'y', my, Math.sign(mx));
 }
 
 // ---------- 스텝 ----------
@@ -370,7 +408,8 @@ export function step(state: State, input: Input): State {
   const b = advanceSources(state.spaceSrc);
   if (a || b) resolveOverlaps(state);
 
-  // 2. 주인공 이동
+  // 2. 주인공 이동 (대시 포함)
+  startDash(state, input);
   moveHero(state, input);
   const h = state.hero;
   // 주인공의 고유시간 DT 가 흐르는 동안의 좌표시간
@@ -422,12 +461,17 @@ export function step(state: State, input: Input): State {
       f.fresh = 0;
     }
   }
+  let ate = 0;
   for (const f of state.fruits) {
     if (f.stage === 'apple' && overlaps(hr, fruitRect(f.x, f.y))) {
       f.stage = 'eaten';
       f.eatenRatio = f.fresh / f.R;
+      ate++;
     }
   }
+  // 분해(배고픔): 몸은 주인공 자신의 고유시간(스텝마다 DT)을 따라 줄고, 사과를 먹으면 회복된다
+  h.body = Math.max(0, h.body - hungerRate(state.level) * DT);
+  if (ate > 0) h.body = Math.min(1, h.body + ate * (state.level.hunger?.restore ?? HUNGER_RESTORE));
   if (state.status === 'playing' && state.fruits.some((f) => f.stage === 'rotten')) {
     state.status = 'failed';
     state.failReason = 'rotten';
@@ -447,6 +491,11 @@ export function step(state: State, input: Input): State {
 
   if (state.status === 'playing' && state.fruits.length > 0 && state.fruits.every((f) => f.stage === 'eaten')) {
     state.status = 'won';
+  }
+  // 몸이 다 분해되면 게임 오버. 대시가 유지되는 동안은 유예되어, 그 사이에 사과를 먹으면 살아난다.
+  if (state.status === 'playing' && h.body <= 0 && h.dash <= 0) {
+    state.status = 'failed';
+    state.failReason = 'starved';
   }
   return state;
 }

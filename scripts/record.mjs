@@ -2,6 +2,7 @@
 //   node scripts/record.mjs                                        → playtest.mp4 (레벨 1,3,5,6,8)
 //   node scripts/record.mjs --out playtest2.mp4 --levels 3,8,9,11,13,14
 //   node scripts/record.mjs --out playtest3.mp4 --levels 1,6,15          (블랙홀 레벨 중심)
+//   node scripts/record.mjs --out playtest4.mp4 --levels 17@0,4,16,17@1,17   (분해·대시. 17@0 = 레벨 17의 첫 번째 오답 입력열: 실패 장면)
 //   --no-audio 를 붙이면 무음. 효과음은 게임의 Sfx 코드를 OfflineAudioContext 로 돌려 만든다.
 import { rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -22,8 +23,16 @@ const PAUSES = {
   8: [{ at: 330, frames: 210, zoom: false }],
   // 블랙홀: 다가가는 도중에 한 번(축소해서 장 전체를 본다), 깊은 곳에서 씨앗을 기다리는 도중에 한 번
   15: [{ at: 150, frames: 330, zoom: true }, { at: 430, frames: 240, zoom: false }],
+  // 분해: 느린 곳에서 씨앗을 기다리는 도중 (주인공 위에 "굶기까지 N초")
+  4: [{ at: 560, frames: 170, zoom: false }],
+  // 마지막 한 입: 대시 직후, 몸이 다한 채 유예 중일 때
+  17: [{ at: 292, frames: 150, zoom: false }],
 };
-const PLAN = (arg('--levels') ?? '1,3,5,6,8').split(',').map(Number).map((n) => ({ n, pauses: PAUSES[n] ?? [] }));
+// 장면: "레벨" 은 저장된 정답, "레벨@k" 는 그 레벨의 k번째 오답 입력열(실패해야 한다)
+const PLAN = (arg('--levels') ?? '1,3,5,6,8').split(',').map((tok) => {
+  const [n, wrong] = tok.split('@').map(Number);
+  return { n, wrong, pauses: wrong === undefined ? PAUSES[n] ?? [] : [] };
+});
 
 const server = await createServer({ server: { port: 5198, strictPort: false }, logLevel: 'error' });
 await server.listen();
@@ -64,11 +73,13 @@ await g(async () => {
   window.__game.setAuto(false);
   window.__game.select();
   window.__sfxEvents = await import('/src/audio/events.ts');
+  window.__wrong = (await import('/src/levels/solutions.ts')).WRONG_PATHS;
 });
 await grab(90);
 
-for (const { n, pauses } of PLAN) {
-  await g((i) => window.__game.start(i - 1), n);
+for (const { n, wrong, pauses } of PLAN) {
+  const want = wrong === undefined ? 'won' : 'failed';
+  await g(([i, k]) => window.__game.start(i - 1, k === undefined || k === null ? undefined : window.__wrong.filter((w) => w.level === i)[k].inputs), [n, wrong ?? null]);
   await page.waitForTimeout(300); // 레벨 시작 때 밝아지는 효과가 끝난 뒤부터 찍는다
   await grab(45);
   const len = await g(() => window.__game.solutionLength());
@@ -105,9 +116,13 @@ for (const { n, pauses } of PLAN) {
       sound('resume');
     }
   }
-  console.log(`L${n}: ${status}, frames so far ${frames}`);
-  if (status !== 'won') errors.push(`L${n} ${status}`);
-  await grab(54);
+  console.log(`L${n}${wrong === undefined ? '' : '@' + wrong}: ${status}, frames so far ${frames}`);
+  if (status !== want) errors.push(`L${n} ${status} (expected ${want})`);
+  // 끝난 뒤의 애니메이션(클리어의 들썩임, 굶어서 흩어지는 도트)도 찍는다
+  for (let f = 0; f < 60; f++) {
+    await g(() => window.__game.tick(1 / 60));
+    await grab();
+  }
 }
 await g(() => window.__game.select());
 await grab(90);

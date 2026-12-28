@@ -2,7 +2,8 @@
 // 화면 전체를 저해상도 캔버스(짧은 변 240픽셀 안팎)에 그리고, 페이지가 정수 배로 최근접 확대해 보여 준다 (main.ts, index.html).
 // 타일·스프라이트·선·글자·UI 가 모두 같은 픽셀 격자 위에 놓인다: 좌표는 정수로 맞추고, 곡선과 글자도 1픽셀 단위로 찍는다.
 // 색·크기 등 화면 표현 상수는 이 파일 위쪽과 sprites.ts 에서 고친다.
-import { DT, FRUIT_RADIUS, PATROL_SIZE } from '../sim/constants';
+import { DASH_COST, DT, FRUIT_RADIUS, PATROL_SIZE } from '../sim/constants';
+import { starveTime } from '../sim/sim';
 import { spaceLog2At, timeLog2At } from '../sim/field';
 import { lapseAt, lengthScale, metricAt } from '../sim/metric';
 import type { Level, State } from '../sim/types';
@@ -14,8 +15,8 @@ import { makeParticles, refreshRatios, stepParticles, type Particle } from './pa
 import { bayer, ditherLevel, pixelArc, pixelLine, TILE_PX } from './pixel';
 import { newSlime, slimePose, stepSlime, type SlimeAnim } from './slime';
 import {
-  APPLE, APPLE_STAGES, appleStage, boxTile, decodeSprite, doorTile, floorTile, patrolSprite, SEEDS, seedStage, SLIME_BODY, SLIME_DEAD,
-  switchTile, wallTile, type SpriteData,
+  APPLE, APPLE_STAGES, appleStage, boxTile, decodeSprite, doorTile, floorTile, patrolSprite, SEEDS, seedStage, SLIME_DEAD, SLIME_FULL, SLIME_ORDER,
+  SLIME_WARN, slimeCount, slimeFace, slimeMask, slimeSprite, switchTile, wallTile, type SpriteData,
 } from './sprites';
 import { makeStars, starAlpha, starPos, type Star } from './stars';
 import { tintAlpha, WARM, COOL } from './tint';
@@ -33,6 +34,13 @@ const LEVEL_INSET = 0.03;
 const WARP_PX = 4;
 /** 레벨 시작 때 밝아지는 시간 (초) */
 const INTRO_FADE = 0.22;
+/** 떨어져 나간 도트(부스러기)가 보이는 시간 (초) */
+const CRUMB_LIFE = 0.55;
+/** 대시 잔상: 몇 스텝마다 하나 남기고, 몇 초 동안 보이는가 */
+const GHOST_EVERY = 2;
+const GHOST_LIFE = 0.22;
+/** 몸이 이 아래로 줄면 테두리와 게이지가 깜빡인다 */
+const BODY_WARN = 0.25;
 const COLOR_BG = '#060812';
 const COLOR_TEXT = '#e6ecff';
 const COLOR_SPACE = '#8ff0b4';
@@ -91,8 +99,6 @@ function buildArt() {
     box: [toCanvas(boxTile(false)), toCanvas(boxTile(true))],
     patrol: [toCanvas(patrolSprite(0)), toCanvas(patrolSprite(1))],
     door: toCanvas(doorTile()),
-    slime: toCanvas(decodeSprite(SLIME_BODY)),
-    slimeDead: toCanvas(decodeSprite(SLIME_BODY, SLIME_DEAD)),
     apple: APPLE_STAGES.map((sw) => toCanvas(decodeSprite(APPLE, sw))),
     seed: SEEDS.map((rows) => toCanvas(decodeSprite(rows))),
     switches: new Map<string, HTMLCanvasElement>(),
@@ -116,6 +122,16 @@ export class Renderer {
   private particles: Particle[] = [];
   private stars: Star[] = makeStars();
   private slime: SlimeAnim = newSlime();
+  /** 도트 수·색별 슬라임 그림 */
+  private slimeArt = new Map<string, HTMLCanvasElement>();
+  /** 직전 스텝의 도트 수 (줄어든 만큼 부스러기를 떨군다) */
+  private lastCount = SLIME_FULL;
+  /** 떨어져 나간 도트. 위치·속도는 타일 좌표, life 는 남은 시간(초) */
+  private crumbs: { x: number; y: number; vx: number; vy: number; life: number; dark: boolean }[] = [];
+  /** 굶어서 실패했을 때 남은 몸이 모두 흩어졌는가 (그 뒤로는 몸을 그리지 않는다) */
+  private scattered = false;
+  /** 대시 잔상 */
+  private ghosts: { x: number; y: number; size: number; count: number; life: number }[] = [];
   /** 시뮬레이션과 함께 가는 장식용 시계 (초). 정지 중에는 멈춘다: 별, 등고선의 흐름, 블랙홀의 원반 */
   private animT = 0;
   /** 레벨을 시작한 시각 (짧게 밝아지며 나타나는 데 사용) */
@@ -139,6 +155,10 @@ export class Renderer {
   reset(state: State) {
     this.particles = makeParticles(state);
     this.slime = newSlime();
+    this.lastCount = slimeCount(state.hero.body);
+    this.crumbs = [];
+    this.ghosts = [];
+    this.scattered = false;
     this.introAt = performance.now();
   }
 
@@ -146,12 +166,75 @@ export class Renderer {
   stepped(state: State) {
     stepParticles(this.particles, state);
     stepSlime(this.slime, state);
+    this.stepBody(state);
     this.animT += DT;
+  }
+
+  /** 분해 표시: 이번 스텝에 떨어져 나간 도트를 부스러기로 날리고, 대시 중이면 잔상을 남긴다 */
+  private stepBody(state: State) {
+    const hero = state.hero;
+    const size = heroSizeAt(state, hero.x, hero.y);
+    const count = slimeCount(hero.body);
+    for (let k = SLIME_FULL - this.lastCount; k < SLIME_FULL - count; k++) {
+      const i = SLIME_ORDER[k];
+      const px = i % 16, py = (i - px) / 16;
+      const ox = (px + 0.5) / 16 - 0.5, oy = (py + 0.5) / 16 - 0.5;
+      const n = Math.hypot(ox, oy) || 1;
+      // 바깥쪽으로 흩어진다. 대시 중에는 뒤쪽으로 길게 날린다. (도트 번호로 정한 불규칙함: 같은 입력에는 같은 모습)
+      const r = ((i * 2654435761) >>> 0) / 4294967296;
+      const sp = (0.8 + 1.6 * r) * size;
+      const back = hero.dash > 0 ? 5 * size * (0.4 + r) : 0;
+      this.crumbs.push({ x: hero.x + ox * size, y: hero.y + oy * size, vx: (ox / n) * sp - hero.dashX * back, vy: (oy / n) * sp - hero.dashY * back, life: CRUMB_LIFE * (0.6 + 0.4 * r), dark: (px + py) % 3 === 0 });
+    }
+    this.lastCount = count;
+    // 굶어서 실패: 남은 도트가 한꺼번에 흩어진다
+    if (state.status === 'failed' && state.failReason === 'starved' && !this.scattered) {
+      this.scattered = true;
+      slimeMask(count).forEach((on, i) => {
+        if (!on) return;
+        const px = i % 16, py = (i - px) / 16;
+        const ox = (px + 0.5) / 16 - 0.5, oy = (py + 0.5) / 16 - 0.5;
+        const r = ((i * 2654435761) >>> 0) / 4294967296;
+        const a = r * Math.PI * 2, sp = (1.5 + 3 * ((i * 40503) % 7) / 7) * size;
+        this.crumbs.push({ x: hero.x + ox * size, y: hero.y + oy * size, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: 0.5 + 0.4 * r, dark: i % 3 === 0 });
+      });
+    }
+    if (hero.dash > 0 && state.steps % GHOST_EVERY === 0) this.ghosts.push({ x: hero.x, y: hero.y, size, count, life: GHOST_LIFE });
+    this.stepBits();
+  }
+
+  /** 부스러기와 잔상을 한 스텝(1/60초)만큼 진행 */
+  private stepBits() {
+    for (const c of this.crumbs) {
+      c.x += c.vx * DT;
+      c.y += c.vy * DT;
+      c.vx *= 0.93;
+      c.vy *= 0.93;
+      c.life -= DT;
+    }
+    this.crumbs = this.crumbs.filter((c) => c.life > 0);
+    for (const g of this.ghosts) g.life -= DT;
+    this.ghosts = this.ghosts.filter((g) => g.life > 0);
+  }
+
+  /** 도트가 count 개 남은 슬라임 그림 (색: 보통 / 실패 / 경고 / 잔상) */
+  private slimeCanvas(count: number, kind: 'normal' | 'dead' | 'warn' | 'ghost'): HTMLCanvasElement {
+    const key = `${count}:${kind}`;
+    let cv = this.slimeArt.get(key);
+    if (!cv) {
+      const ghost: [number, number, number, number] = [184, 247, 200, 255];
+      cv = toCanvas(slimeSprite(count, kind === 'dead' ? SLIME_DEAD : kind === 'warn' ? SLIME_WARN : kind === 'ghost' ? { d: ghost, g: ghost, G: ghost, h: ghost } : {}));
+      this.slimeArt.set(key, cv);
+    }
+    return cv;
   }
 
   /** 레벨이 끝난 뒤(클리어·실패 표시 중) 슬라임 애니메이션만 이어 간다 */
   idle(state: State, dt: number) {
-    for (let n = Math.min(6, Math.round(dt * 60)); n > 0; n--) stepSlime(this.slime, state);
+    for (let n = Math.min(6, Math.round(dt * 60)); n > 0; n--) {
+      stepSlime(this.slime, state);
+      this.stepBits();
+    }
     this.animT += dt;
   }
 
@@ -365,6 +448,7 @@ export class Renderer {
     this.drawBoxes(state, cam);
     if (view.paused) this.drawPatrolPaths(state, cam);
     this.drawPatrols(state, cam, view);
+    this.drawBodyBits(cam);
     this.drawHero(state, cam);
 
     if (view.paused) {
@@ -762,44 +846,86 @@ export class Renderer {
     }
   }
 
-  /** 슬라임: 16×16 그림에 표정을 그려 넣은 뒤, 찌그러짐(용수철)만큼 늘이거나 줄여 그린다 */
+  /** 대시 잔상과, 몸에서 떨어져 나간 도트(부스러기) */
+  private drawBodyBits(cam: Camera) {
+    const { ctx, w, h } = this;
+    for (const g of this.ghosts) {
+      const [x, y] = toScreen(cam, w, h, g.x, g.y);
+      ctx.globalAlpha = 0.45 * (g.life / GHOST_LIFE);
+      this.sprite(this.slimeCanvas(g.count, 'ghost'), x, y, g.size * cam.scale);
+    }
+    ctx.globalAlpha = 1;
+    for (const c of this.crumbs) {
+      const [x, y] = toScreen(cam, w, h, c.x, c.y);
+      // 사라지기 직전에는 한 프레임 걸러 깜빡인다
+      if (c.life < 0.12 && Math.floor(c.life * 60) % 2 === 0) continue;
+      ctx.fillStyle = c.dark ? '#1f6b3d' : '#63e08a';
+      ctx.fillRect(Math.round(x), Math.round(y), 1, 1);
+    }
+  }
+
+  /**
+   * 슬라임: 남은 몸에 맞는 도트 그림(도트가 하나씩 떨어져 나간 16×16)에 표정을 그려 넣는다.
+   * 분해로 작아지는 것은 그림 자체가 바뀌는 것이고(확대·축소 아님), 그린 뒤의 늘이기는 공간 밀도에 따른 크기와 찌그러짐(용수철)뿐이다.
+   */
   private drawHero(state: State, cam: Camera) {
-    const { heroCtx: c, art, w, h } = this;
+    if (this.scattered) return;
+    const { heroCtx: c, w, h } = this;
     const hero = state.hero;
     const size = heroSizeAt(state, hero.x, hero.y) * cam.scale;
     const pose = slimePose(this.slime, state.status);
+    const count = slimeCount(hero.body);
+    const f = slimeFace(count);
+    const dead = pose.mood === 'dead';
+    // 몸이 얼마 남지 않으면 테두리가 붉게 깜빡인다 (적을수록 빨리)
+    const warn = !dead && state.status === 'playing' && hero.body < BODY_WARN && Math.floor(this.animT * (hero.body < BODY_WARN / 2 ? 10 : 5)) % 2 === 0;
+    c.globalCompositeOperation = 'source-over';
     c.clearRect(0, 0, 16, 16);
-    c.drawImage(pose.mood === 'dead' ? art.slimeDead : art.slime, 0, 0);
-    const lx = Math.round(pose.lookX * 1.2), ly = Math.round(pose.lookY * 1.2);
-    const eyeY = 5 + ly;
-    const dark = pose.mood === 'dead' ? '#2c3a2e' : '#16241a';
-    for (const ex of [3 + lx, 10 + lx]) {
+    c.drawImage(this.slimeCanvas(count, dead ? 'dead' : warn ? 'warn' : 'normal'), 0, 0);
+    // 표정은 몸 안에만 그려진다
+    c.globalCompositeOperation = 'source-atop';
+    const big = f.eyeW >= 3;
+    const lx = Math.round(pose.lookX * (big ? 1.2 : 0.6)), ly = Math.round(pose.lookY * (big ? 1.2 : 0.6));
+    const eyeY = f.eyeY + ly;
+    const dark = dead ? '#2c3a2e' : '#16241a';
+    for (const ex of [f.leftX + lx, f.rightX + lx]) {
       c.fillStyle = dark;
-      if (pose.mood === 'dead') {
+      if (!big && (dead || pose.mood === 'happy')) {
+        c.fillRect(ex, eyeY + (f.eyeH > 1 ? 1 : 0), f.eyeW, 1); // 작은 몸: 한 줄 눈
+      } else if (dead) {
         // 실패: × 눈
         for (const [x, y] of [[0, 0], [2, 0], [1, 1], [0, 2], [2, 2]]) c.fillRect(ex + x, eyeY + 1 + y, 1, 1);
       } else if (pose.mood === 'happy') {
         // 클리어: 웃는 눈
         for (const [x, y] of [[0, 1], [1, 0], [2, 1]]) c.fillRect(ex + x, eyeY + 1 + y, 1, 1);
       } else if (pose.eyeOpen < 0.35) {
-        c.fillRect(ex, eyeY + 2, 3, 1); // 감은 눈
+        c.fillRect(ex, eyeY + Math.floor(f.eyeH / 2), f.eyeW, 1); // 감은 눈
+      } else if (f.eyeW === 1) {
+        c.fillRect(ex, eyeY, 1, f.eyeH); // 아주 작은 몸: 점 눈
       } else {
-        const half = pose.eyeOpen < 0.7;
+        const half = pose.eyeOpen < 0.7 && f.eyeH >= 3;
         c.fillStyle = '#ffffff';
-        c.fillRect(ex, eyeY + (half ? 1 : 0), 3, half ? 2 : 4);
+        c.fillRect(ex, eyeY + (half ? 1 : 0), f.eyeW, half ? f.eyeH - 2 : f.eyeH);
         c.fillStyle = dark;
-        const px = ex + (pose.lookX > 0.25 ? 1 : pose.lookX < -0.25 ? 0 : ex < 8 ? 1 : 0);
-        const py = eyeY + 1 + (half ? 0 : pose.lookY > 0.25 ? 1 : pose.lookY < -0.25 ? -1 : 0);
-        c.fillRect(px, py, 2, 2);
+        const pw = big ? 2 : 1, ph = f.eyeH >= 3 ? 2 : 1;
+        const px = ex + (pose.lookX > 0.25 ? f.eyeW - pw : pose.lookX < -0.25 ? 0 : ex < 8 ? f.eyeW - pw : 0);
+        const py = eyeY + (f.eyeH >= 4 ? 1 : f.eyeH - ph) + (half || f.eyeH < 4 ? 0 : pose.lookY > 0.25 ? 1 : pose.lookY < -0.25 ? -1 : 0);
+        c.fillRect(px, py, pw, ph);
       }
     }
     c.fillStyle = dark;
-    if (pose.mood === 'happy') {
-      for (const [x, y] of [[6, 11], [7, 12], [8, 12], [9, 11]]) c.fillRect(x + lx, y, 1, 1); // 웃는 입
-    } else if (pose.mouth > 0.15) {
-      c.fillRect(6 + lx, 11 + ly, 4, 1 + Math.round(pose.mouth * 2)); // 먹을 때 벌어지는 입
+    const mx = 8 - f.mouthW / 2 + lx;
+    if (f.mouthW > 0 && pose.mood === 'happy') {
+      // 웃는 입
+      c.fillRect(mx, f.mouthY, 1, 1);
+      c.fillRect(mx + f.mouthW - 1, f.mouthY, 1, 1);
+      if (f.mouthW > 2) c.fillRect(mx + 1, f.mouthY + 1, f.mouthW - 2, 1);
+    } else if (f.mouthW > 0 && pose.mouth > 0.15) {
+      c.fillRect(mx, f.mouthY + ly, f.mouthW, 1 + Math.round(pose.mouth * (big ? 2 : 1))); // 먹을 때 벌어지는 입
     }
+    c.globalCompositeOperation = 'source-over';
     const [x, y] = toScreen(cam, w, h, hero.x, hero.y);
+    this.ctx.globalAlpha = 1;
     this.sprite(this.heroCv, x, y, size * pose.scaleX, size * pose.scaleY);
   }
 
@@ -818,6 +944,16 @@ export class Renderer {
       const x = Math.max(tw / 2 + 4, Math.min(w - tw / 2 - 4, sx)), y = Math.max(30, Math.min(h - 22, sy - 7));
       placed.push([x, y, tw / 2]);
       this.text(label, x, y, f.stage === 'seed' ? '#c4f0a0' : '#ffd0c0', 'center');
+    }
+    // 주인공: 지금 몸으로 버틸 수 있는 시간 (주인공 자신의 시간이라 환산이 필요 없다)
+    const left = starveTime(state);
+    if (Number.isFinite(left)) {
+      const [hx, hy] = toScreen(cam, w, h, state.hero.x, state.hero.y);
+      const label = `굶기까지 ${left.toFixed(1)}초`;
+      // 사과·씨앗의 라벨은 위쪽에 붙으므로, 겹치지 않게 주인공 아래쪽에 적는다
+      const y = hy + heroSizeAt(state, state.hero.x, state.hero.y) * cam.scale * 0.5 + 9;
+      placed.push([hx, y, this.textWidth(label) / 2]);
+      this.text(label, hx, y, '#b8f7c8', 'center');
     }
     for (const d of state.doors) {
       const [sx, sy] = toScreen(cam, w, h, d.x + d.w / 2, d.y);
@@ -872,7 +1008,31 @@ export class Renderer {
     let x = 6;
     x += this.text(`레벨 ${view.levelNumber}`, x, 9) + 8;
     x += this.text(`T ${t.toFixed(2)}`, x, 9) + 8;
-    this.text(`S ${s.toFixed(2)}`, x, 9);
+    x += this.text(`S ${s.toFixed(2)}`, x, 9) + 10;
+    x += this.drawBodyGauge(state, x, 6) + 8;
+    if (state.level.dash) this.text('Shift 대시', x, 9, state.hero.dash > 0 ? '#b8f7c8' : '#7d88ab');
+  }
+
+  /** 몸 게이지 (보조 표시): 남은 몸의 양. 대시를 쓸 수 있는 레벨에서는 대시 한 번의 양마다 눈금이 있다. 그린 폭을 돌려준다. */
+  private drawBodyGauge(state: State, x: number, y: number): number {
+    const { hero, level } = state;
+    if (!Number.isFinite(starveTime(state)) && !level.dash) return 0;
+    const W = 42, H = 7;
+    const low = hero.body < BODY_WARN;
+    const blink = low && state.status === 'playing' && Math.floor(this.animT * (hero.body < BODY_WARN / 2 ? 10 : 5)) % 2 === 0;
+    // 작은 슬라임 얼굴 표시
+    this.rect(x, y, 5, 5, blink ? '#e0503c' : '#63e08a');
+    this.rect(x + 1, y + 1, 1, 2, '#16241a');
+    this.rect(x + 3, y + 1, 1, 2, '#16241a');
+    const gx = x + 8;
+    this.rect(gx, y - 1, W, H, '#04060e', 0.7);
+    this.frame(gx, y - 1, W, H, blink ? '#ff5a4a' : '#e6ecff', 0.85);
+    const fill = Math.round((W - 2) * hero.body);
+    this.rect(gx + 1, y, fill, H - 2, low ? '#ff5a4a' : hero.body < 0.5 ? '#ffd060' : '#63e08a');
+    if (level.dash) {
+      for (let k = 1; k * DASH_COST < 1 - 1e-9; k++) this.rect(gx + 1 + Math.round((W - 2) * k * DASH_COST), y, 1, H - 2, '#04060e', 0.75);
+    }
+    return 8 + W;
   }
 
   private drawFlash(flash: NonNullable<ViewOpts['flash']>) {
@@ -919,6 +1079,6 @@ export class Renderer {
     });
     const last = cells[cells.length - 1];
     this.text('방향키·Enter 또는 클릭', w / 2, last.y + last.h + 12, '#7d88ab', 'center', 12);
-    this.text('WASD 이동 · Space 정지(분석) · R 재시작 · Esc 레벨 선택 · M 소리', w / 2, last.y + last.h + 25, '#7d88ab', 'center', 12);
+    this.text('WASD 이동 · Shift 대시 · Space 정지(분석) · R 재시작 · Esc 레벨 선택 · M 소리', w / 2, last.y + last.h + 25, '#7d88ab', 'center', 12);
   }
 }

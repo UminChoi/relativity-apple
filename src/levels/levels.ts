@@ -35,6 +35,8 @@ const L2: Level = {
   ],
   time: [{ shape: 'rect', pos: [22, 6.25], size: [44, 1.5], strength: 2, falloff: 3 }],
   space: [],
+  // 분해: 정답에서 먹지 않고 버티는 가장 긴 구간(9.9초)의 약 1.4배
+  hunger: { time: 14 },
   entities: [
     { type: 'player', x: 1.5, y: 1.5 },
     { type: 'apple', x: 42.5, y: 1.5, R: 7.4 },
@@ -76,6 +78,8 @@ const L4: Level = {
   map: [wall(23), room(23), room(23), room(23), room(23), room(23), room(23), room(23), wall(23)],
   time: [{ shape: 'circle', pos: [14.5, 4.5], size: 1, strength: 0.5, falloff: 3 }],
   space: [],
+  // 분해: 정답에서 먹지 않고 버티는 가장 긴 구간(11.5초)의 약 1.4배
+  hunger: { time: 16 },
   entities: [
     { type: 'player', x: 8.5, y: 4.5 },
     { type: 'apple', x: 2.5, y: 4.5, R: 3.5 },
@@ -94,6 +98,8 @@ const L5: Level = {
   map: [wall(44), room(44), L5_MID, L5_MID, L5_MID, L5_MID, L5_MID, wall(44)],
   time: [{ shape: 'rect', pos: [20, 6], size: [26, 2], strength: 2, falloff: 3 }],
   space: [],
+  // 분해: 정답에서 먹지 않고 버티는 가장 긴 구간(10.9초)의 약 1.4배
+  hunger: { time: 16 },
   entities: [
     { type: 'player', x: 2.5, y: 1.5 },
     { type: 'door', x: 4, y: 1, w: 1, h: 1, ...L5_DOOR },
@@ -156,6 +162,8 @@ const L8: Level = {
     { shape: 'rect', pos: [17, 5], size: [12, 12], strength: 0.25, falloff: 3 },
   ],
   space: [],
+  // 분해: 정답에서 먹지 않고 버티는 가장 긴 구간(19.3초)의 약 1.4배
+  hunger: { time: 28 },
   entities: [
     { type: 'player', x: 2.5, y: 2.5 },
     { type: 'toggle', x: 4, y: 1, targets: [{ field: 'time', source: 0, value: 4 }] },
@@ -289,6 +297,8 @@ const L14: Level = {
 //  - 멀리(N = 1) 있는 씨앗은 45초가 지나야 자란다. 멀리서 기다리면 그 전에 사과가 썩는다.
 //    사과를 먹고 그 깊은 곳에 머물면 바깥세상이 7배로 흘러 씨앗이 금방 자란다.
 //  - 씨앗이 사과가 되면 그 사과도 7배로 썩으니 곧바로 올라와야 한다. 머뭇거리면 올라오는 동안 썩는다.
+//  - 몸은 주인공 자신의 시간으로 분해되므로, 사과를 먹고 바로 나와 씨앗 옆(N = 1)에서 30초 넘게 기다리면 굶는다.
+//    깊은 곳에서는 자기 시간으로 6초만 기다리면 된다.
 const L15_ROW = room(32);
 const L15_HOLE_ROW = '#' + '.'.repeat(19) + '  ' + '.'.repeat(9) + '#';
 const L15: Level = {
@@ -298,6 +308,8 @@ const L15: Level = {
   time: [],
   space: [],
   holes: [{ pos: [21, 10], horizon: 1.5, inner: 6, outer: 12 }],
+  // 분해: 정답에서 먹지 않고 버티는 가장 긴 구간(10.5초)의 약 1.4배
+  hunger: { time: 15 },
   entities: [
     { type: 'player', x: 2.5, y: 10 },
     { type: 'apple', x: 19, y: 10, R: 2.5 },
@@ -305,4 +317,43 @@ const L15: Level = {
   ],
 };
 
-export const LEVELS: Level[] = [L1, L2, L3, L4, L5, L6, L7, L8, L9, L10, L11, L12, L13, L14, L15];
+// =====================================================================
+// 레벨 16~17: 대시 (Shift). 몸을 25% 떼어 내는 대신 0.6초 동안 빨라진다(처음 4배 → 원래 속도).
+// =====================================================================
+
+// ---------------- 16: 대시 ----------------
+// 사과까지 걸어서 3.46초인데 신선도는 3초다. 걷기만 하면 닿기 직전에 썩는다.
+// 대시 한 번에 0.6초쯤 벌 수 있다. 두 번 쓰면 넉넉하고, 그만큼 몸이 줄어든 채로 도착한다.
+const L16: Level = {
+  id: 16,
+  name: '대시',
+  map: [wall(23), room(23), room(23), room(23), room(23), room(23), wall(23)],
+  time: [],
+  space: [],
+  dash: true,
+  entities: [
+    { type: 'player', x: 2.5, y: 3.5 },
+    { type: 'apple', x: 20.5, y: 3.5, R: 3 },
+  ],
+};
+
+// ---------------- 17: 마지막 한 입 ----------------
+// 몸은 5초면 다 분해되는데(걸어서 25타일), 사과는 28.3타일 밖에 있다. 걷기만 하면 3타일 앞에서 굶는다.
+// 대시는 몸을 25%(1.25초어치 = 6.25타일) 떼어 내고 3타일을 벌어 줄 뿐이라, 일찍 쓰면 오히려 덜 간다.
+// 하지만 대시가 유지되는 0.6초 동안은 몸이 다해도 죽지 않는다. 몸이 거의 다했을 때(12% 아래) 대시하면
+// 잃을 것은 없고 0.6초 동안 6타일을 더 가서, 그 유예 안에 사과를 먹고 살아난다.
+const L17: Level = {
+  id: 17,
+  name: '마지막 한 입',
+  map: [wall(34), room(34), room(34), room(34), room(34), room(34), wall(34)],
+  time: [],
+  space: [],
+  hunger: { time: 5 },
+  dash: true,
+  entities: [
+    { type: 'player', x: 2.5, y: 3.5 },
+    { type: 'apple', x: 31.5, y: 3.5, R: 60 },
+  ],
+};
+
+export const LEVELS: Level[] = [L1, L2, L3, L4, L5, L6, L7, L8, L9, L10, L11, L12, L13, L14, L15, L16, L17];

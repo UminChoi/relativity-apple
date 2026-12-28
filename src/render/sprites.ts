@@ -255,3 +255,123 @@ export const switchTile = (kind: 'plate' | 'toggle', time: boolean, on: boolean)
     return col(on ? 120 : 34);
   });
 };
+
+// ---------- 분해(배고픔): 도트가 하나씩 떨어져 나가는 슬라임 ----------
+// 확대·축소로 줄이지 않는다. 16×16 그림에서 가장자리 도트를 하나씩 떼어 낸 그림을 도트 수마다 따로 만든다.
+// 중심에서 먼 도트(모서리)부터 떨어지므로 처음에는 둥글어지고, 그 뒤로는 둥근 채 작아진다.
+
+const SLIME_W = 16;
+/** 온전한 몸의 도트 수 */
+export const SLIME_FULL = SLIME_BODY.join('').replace(/\./g, '').length;
+/** 게임 오버 직전(몸 0)의 도트 수 */
+export const SLIME_MIN = 21;
+/** 떼어 낼 도트를 고를 때 섞는 불규칙함 (도트 단위). 0 이면 완전한 원으로 줄어든다 */
+const ERODE_NOISE = 0.75;
+
+const inMask = (m: Uint8Array, x: number, y: number) => x >= 0 && y >= 0 && x < SLIME_W && y < SLIME_W && m[y * SLIME_W + x] === 1;
+const isEdge = (m: Uint8Array, x: number, y: number) => !inMask(m, x - 1, y) || !inMask(m, x + 1, y) || !inMask(m, x, y - 1) || !inMask(m, x, y + 1);
+
+/** 한 덩어리인가 (상하좌우로 이어짐) */
+export function maskConnected(m: Uint8Array): boolean {
+  const start = m.indexOf(1);
+  if (start < 0) return false;
+  const seen = new Uint8Array(m.length);
+  const stack = [start];
+  seen[start] = 1;
+  let n = 0;
+  while (stack.length) {
+    const i = stack.pop()!;
+    n++;
+    const x = i % SLIME_W, y = (i - x) / SLIME_W;
+    for (const [nx, ny] of [[x - 1, y], [x + 1, y], [x, y - 1], [x, y + 1]]) {
+      const j = ny * SLIME_W + nx;
+      if (inMask(m, nx, ny) && !seen[j]) {
+        seen[j] = 1;
+        stack.push(j);
+      }
+    }
+  }
+  return n === m.reduce((a, b) => a + b, 0);
+}
+
+/**
+ * 도트가 떨어져 나가는 순서 (도트 번호 = y × 16 + x). 길이는 SLIME_FULL − SLIME_MIN.
+ * 매번 가장자리 도트 가운데 중심에서 가장 먼 것을 뗀다(약간의 불규칙함을 섞음). 떼면 몸이 둘로 갈라지는 도트는 건너뛴다.
+ */
+export const SLIME_ORDER: number[] = (() => {
+  const m = new Uint8Array(SLIME_W * SLIME_W);
+  SLIME_BODY.forEach((row, y) => [...row].forEach((ch, x) => (m[y * SLIME_W + x] = ch === '.' ? 0 : 1)));
+  const score = (i: number) => {
+    const x = i % SLIME_W, y = (i - x) / SLIME_W;
+    return Math.hypot(x - 7.5, y - 7.5) + ERODE_NOISE * hash(x, y, 31);
+  };
+  const order: number[] = [];
+  for (let left = SLIME_FULL; left > SLIME_MIN; left--) {
+    const edge: number[] = [];
+    for (let i = 0; i < m.length; i++) if (m[i] && isEdge(m, i % SLIME_W, Math.floor(i / SLIME_W))) edge.push(i);
+    edge.sort((a, b) => score(b) - score(a));
+    const pick = edge.find((i) => {
+      m[i] = 0;
+      const ok = maskConnected(m);
+      m[i] = 1;
+      return ok;
+    })!;
+    m[pick] = 0;
+    order.push(pick);
+  }
+  return order;
+})();
+
+/** 몸의 남은 양(0~1) → 도트 수. 도트 수는 몸에 비례해 줄어든다 (일정한 빠르기로 하나씩 떨어진다) */
+export const slimeCount = (body: number): number => Math.round(SLIME_MIN + (SLIME_FULL - SLIME_MIN) * Math.max(0, Math.min(1, body)));
+
+/** 도트가 count 개 남은 몸의 마스크 (16×16, 1 = 몸) */
+export function slimeMask(count: number): Uint8Array {
+  const m = new Uint8Array(SLIME_W * SLIME_W);
+  SLIME_BODY.forEach((row, y) => [...row].forEach((ch, x) => (m[y * SLIME_W + x] = ch === '.' ? 0 : 1)));
+  const gone = Math.max(0, Math.min(SLIME_ORDER.length, SLIME_FULL - count));
+  for (let k = 0; k < gone; k++) m[SLIME_ORDER[k]] = 0;
+  return m;
+}
+
+/** 도트가 count 개 남은 슬라임의 글자 그림. 새로 가장자리가 된 도트는 테두리 색(d)이 된다 */
+export function slimeRows(count: number): string[] {
+  const m = slimeMask(count);
+  return SLIME_BODY.map((row, y) => [...row].map((ch, x) => (!m[y * SLIME_W + x] ? '.' : isEdge(m, x, y) ? 'd' : ch === 'd' ? 'g' : ch)).join(''));
+}
+
+export const slimeSprite = (count: number, swap: Record<string, RGBA> = {}): SpriteData => decodeSprite(slimeRows(count), swap);
+
+/** 몸이 거의 다 분해됐을 때 깜빡이는 테두리 색 */
+export const SLIME_WARN: Record<string, RGBA> = { d: hex('#e0503c') };
+
+export interface SlimeFace {
+  /** 왼쪽·오른쪽 눈의 왼쪽 위 x, 눈의 y, 눈의 폭·높이 (도트) */
+  leftX: number;
+  rightX: number;
+  eyeY: number;
+  eyeW: number;
+  eyeH: number;
+  /** 입의 y 와 폭 (0 이면 입을 그리지 않는다) */
+  mouthY: number;
+  mouthW: number;
+}
+
+/** 도트 수에 맞는 얼굴 자리. 몸이 작아지면 눈이 가운데로 모이고 작아진다 (온전할 때는 원래 그림과 같다) */
+export function slimeFace(count: number): SlimeFace {
+  const r = Math.sqrt(count / Math.PI);
+  const eyeW = r >= 7 ? 3 : r >= 4.6 ? 2 : 1;
+  const eyeH = r >= 7 ? 4 : r >= 5.6 ? 3 : r >= 3.6 ? 2 : 1;
+  const off = Math.max(2, Math.round(0.58 * r));
+  const eyeY = 8 - Math.round(0.35 * r);
+  // 눈이 테두리에 걸리면 한 칸 안쪽으로 당긴다
+  const m = slimeMask(count);
+  const inside = (x0: number) => {
+    for (let y = eyeY; y < eyeY + eyeH; y++) for (let x = x0; x < x0 + eyeW; x++) if (!inMask(m, x, y) || isEdge(m, x, y)) return false;
+    return true;
+  };
+  let leftX = 8 - off, rightX = 8 + off - eyeW;
+  if (!inside(leftX) && inside(leftX + 1)) leftX++;
+  if (!inside(rightX) && rightX - 1 > leftX + eyeW && inside(rightX - 1)) rightX--;
+  return { leftX, rightX, eyeY, eyeW, eyeH, mouthY: 8 + Math.round(0.35 * r), mouthW: r >= 7 ? 4 : r >= 4.6 ? 2 : 0 };
+}

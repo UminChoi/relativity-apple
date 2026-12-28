@@ -28,7 +28,7 @@ describe('효과음 사건', () => {
   });
 
   it('레벨 4: 사과 먹기 → 씨앗이 사과가 됨 → 먹기 → 클리어', () => {
-    expect(eventsOf(4, SOLUTIONS[4])).toEqual(['eat', 'sprout', 'eat', 'win']);
+    expect(eventsOf(4, SOLUTIONS[4])).toEqual(['eat', 'sprout', 'hungry', 'eat', 'win']);
   });
 
   it('레벨 5: 문이 열리고 닫히는 소리가 나고, 오답 경로에서는 썩는 소리가 난다', () => {

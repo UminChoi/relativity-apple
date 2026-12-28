@@ -113,6 +113,18 @@ export class Sfx {
         this.noise(0.09, 0.35, 420);
         break;
       }
+      case 'dash': // 대시: 휙 하고 올라가는 바람 소리
+        this.noise(0.16, 0.55, 2600);
+        this.tone(240, 900, 0.13, 'sawtooth', 0.28);
+        break;
+      case 'hungry': // 배고픔 경고: 낮은 두 번의 꼬르륵
+        this.tone(150, 110, 0.09, 'square', 0.3);
+        this.tone(130, 95, 0.11, 'square', 0.3, 0.11);
+        break;
+      case 'starve': // 굶어서 흩어짐: 잘게 부서지며 내려가는 음
+        [440, 330, 247, 165].forEach((f, i) => this.tone(f, f * 0.8, 0.09, 'triangle', 0.45, i * 0.07));
+        this.noise(0.35, 0.3, 1400, 0.05);
+        break;
       case 'pause':
         this.tone(700, 500, 0.06, 'sine', 0.35);
         break;

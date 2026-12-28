@@ -52,6 +52,16 @@ export type EntityDef =
   | { type: 'plate'; x: number; y: number; targets: SwitchTarget[] }
   | { type: 'toggle'; x: number; y: number; targets: SwitchTarget[] };
 
+/** 분해(배고픔) 설정. 생략한 값은 constants.ts 의 기본값. */
+export interface HungerDef {
+  /** 온전한 몸이 다 분해되기까지의 주인공 고유시간 (초). Infinity 면 분해되지 않는다. */
+  time?: number;
+  /** 사과 하나의 회복량 (0~1) */
+  restore?: number;
+  /** 시작할 때의 몸 (0~1, 기본 1) */
+  start?: number;
+}
+
 export interface Level {
   id: number;
   name: string;
@@ -65,6 +75,10 @@ export interface Level {
   space: SourceDef[];
   /** 블랙홀 (없으면 생략) */
   holes?: HoleDef[];
+  /** 분해(배고픔) 수치 (없으면 기본값) */
+  hunger?: HungerDef;
+  /** 대시를 쓸 수 있는 레벨인가 (기본: 못 씀) */
+  dash?: boolean;
   entities: EntityDef[];
 }
 
@@ -85,6 +99,13 @@ export interface Hero {
   dirX: number;
   dirY: number;
   moving: boolean;
+  /** 몸의 남은 양. 1 = 온전, 주인공 고유시간에 따라 줄고 사과를 먹으면 회복된다. 0 이하면(대시 중이 아닐 때) 게임 오버 */
+  body: number;
+  /** 대시의 남은 스텝 수 (0 = 대시 중 아님) */
+  dash: number;
+  /** 대시 방향 (단위 벡터) */
+  dashX: number;
+  dashY: number;
 }
 
 export interface Fruit {
@@ -142,6 +163,8 @@ export interface Switch {
 export interface Input {
   dx: number;
   dy: number;
+  /** 이 스텝에 대시 키를 눌렀다 */
+  dash?: boolean;
 }
 
 export interface State {
@@ -158,7 +181,7 @@ export interface State {
   boxes: Box[];
   switches: Switch[];
   status: 'playing' | 'won' | 'failed';
-  failReason?: 'rotten' | 'patrol';
+  failReason?: 'rotten' | 'patrol' | 'starved';
   /** 주인공 고유시간 경과 */
   time: number;
   steps: number;

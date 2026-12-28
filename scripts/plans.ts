@@ -30,7 +30,7 @@ export const PLANS: Plan[] = [
 
   { level: 4, kind: 'good', name: 'apple, slow center', actions: [{ to: [2.9, 4.5] }, { to: [14.5, 4.5] }, { until: grown(1) }, { to: [20.5, 4.5] }] },
   { level: 4, kind: 'wrong', name: '씨앗부터 기다림', actions: [{ to: [14.5, 4.5] }, { until: grown(1) }, { to: [20.5, 4.5] }, { to: [2.9, 4.5] }] },
-  { level: 4, kind: 'probe', name: 'apple, wait by seed', actions: [{ to: [2.9, 4.5] }, { to: [19.5, 4.5] }, { until: grown(1) }, { to: [20.5, 4.5] }] },
+  { level: 4, kind: 'wrong', name: '사과를 먹고 씨앗 옆에서 기다림(굶음)', actions: [{ to: [2.9, 4.5] }, { to: [19.5, 4.5] }, { until: grown(1) }, { to: [20.5, 4.5] }] },
 
   {
     level: 5, kind: 'good', name: 'deep lane',
@@ -124,5 +124,19 @@ export const PLANS: Plan[] = [
   { level: 15, kind: 'good', name: 'dive, eat, wait deep, climb out', actions: [{ to: [19, 10] }, { until: grown(1) }, { to: [9, 4.5] }, { to: [3.5, 4.5] }] },
   { level: 15, kind: 'wrong', name: '멀리서 씨앗을 기다림', actions: [{ to: [4.4, 4.5] }, { until: grown(1) }, { to: [3.5, 4.5] }, { to: [19, 10] }] },
   { level: 15, kind: 'wrong', name: '싹이 튼 뒤에도 깊은 곳에 머묾', actions: [{ to: [19, 10] }, { until: grown(1) }, { wait: 120 }, { to: [9, 4.5] }, { to: [3.5, 4.5] }] },
-  { level: 15, kind: 'probe', name: 'eat, leave at once, wait by the seed', actions: [{ to: [19, 10] }, { to: [9, 4.5] }, { to: [4.4, 4.5] }, { until: grown(1) }, { to: [3.5, 4.5] }] },
+  { level: 15, kind: 'wrong', name: '먹고 바로 나와 씨앗 옆에서 기다림(굶음)', actions: [{ to: [19, 10] }, { to: [9, 4.5] }, { to: [4.4, 4.5] }, { until: grown(1) }, { to: [3.5, 4.5] }] },
+
+  // 대시: 두 번 대시해서 사과가 썩기 전에 닿는다
+  { level: 16, kind: 'good', name: 'dash twice', actions: [{ dash: [1, 0] }, { hold: { dx: 1, dy: 0 }, steps: 35 }, { dash: [1, 0] }, { to: [20.5, 3.5] }] },
+  { level: 16, kind: 'wrong', name: '대시 안 씀(걷기만)', actions: [{ to: [20.5, 3.5] }] },
+  { level: 16, kind: 'wrong', name: '그냥 기다림', actions: [{ wait: 60 }] },
+  { level: 16, kind: 'probe', name: 'dash once', actions: [{ dash: [1, 0] }, { to: [20.5, 3.5] }] },
+  { level: 16, kind: 'probe', name: 'dash three times', actions: [{ dash: [1, 0] }, { hold: { dx: 1, dy: 0 }, steps: 35 }, { dash: [1, 0] }, { hold: { dx: 1, dy: 0 }, steps: 35 }, { dash: [1, 0] }, { to: [20.5, 3.5] }] },
+
+  // 마지막 한 입: 몸이 거의 다할 때까지 걷다가 대시하고, 유예 0.6초 안에 사과를 먹는다
+  { level: 17, kind: 'good', name: 'walk until nearly gone, dash, eat in grace', actions: [{ hold: { dx: 1, dy: 0 }, until: (s) => s.hero.body < 0.06, max: 600 }, { dash: [1, 0] }, { to: [31.5, 3.5] }] },
+  { level: 17, kind: 'wrong', name: '대시 안 씀(걷기만)', actions: [{ to: [31.5, 3.5] }] },
+  { level: 17, kind: 'wrong', name: '처음부터 대시', actions: [{ dash: [1, 0] }, { to: [31.5, 3.5] }] },
+  { level: 17, kind: 'wrong', name: '너무 일찍 대시(몸 30%)', actions: [{ hold: { dx: 1, dy: 0 }, until: (s) => s.hero.body < 0.3, max: 600 }, { dash: [1, 0] }, { to: [31.5, 3.5] }] },
+  { level: 17, kind: 'wrong', name: '그냥 기다림', actions: [{ wait: 60 }] },
 ];

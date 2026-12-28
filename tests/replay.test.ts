@@ -5,8 +5,8 @@ import { decodeInputs } from '../src/levels/replay';
 import { SOLUTIONS, WRONG_PATHS } from '../src/levels/solutions';
 import { runInputs } from './helpers';
 
-/** 있어야 하는 레벨 수 (기획서의 8개 + 추가 6개 + 블랙홀) */
-const EXPECTED_LEVELS = 15;
+/** 있어야 하는 레벨 수 (기획서의 8개 + 추가 6개 + 블랙홀 + 대시 2개) */
+const EXPECTED_LEVELS = 17;
 const MUST_FAIL = [2, 3, 4, 5];
 
 describe('레벨 정답 리플레이', () => {

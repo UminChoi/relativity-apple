@@ -187,15 +187,19 @@ describe('블랙홀 레벨', () => {
   });
 
   it('오답: 멀리서 씨앗을 기다리면 깊은 사과가 썩고, 싹이 튼 뒤에도 머물면 새 사과가 썩는다', () => {
-    const wrong = WRONG_PATHS.filter((w) => w.level === 15);
+    // 썩어서 실패하는 두 오답 (굶어서 실패하는 오답은 tests/hunger.test.ts)
+    const wrong = WRONG_PATHS.filter((w) => w.level === 15 && !w.name.includes('굶음'));
     expect(wrong.length).toBe(2);
+    // 분해를 끄고 보면 둘 다 사과가 썩어서 실패한다 (멀리서 기다리는 쪽은 분해를 켜면 그보다 먼저 굶는다)
+    const free = { ...L15, hunger: { time: Infinity } };
     for (const w of wrong) {
-      const s = runInputs(L15, w.inputs, 3600);
+      expect(runInputs(L15, w.inputs, 3600).status).toBe('failed');
+      const s = runInputs(free, w.inputs, 3600);
       expect(s.status).toBe('failed');
       expect(s.failReason).toBe('rotten');
     }
-    expect(runInputs(L15, wrong[0].inputs, 3600).fruits[0].stage).toBe('rotten');
-    expect(runInputs(L15, wrong[1].inputs, 3600).fruits[1].stage).toBe('rotten');
+    expect(runInputs(free, wrong[0].inputs, 3600).fruits[0].stage).toBe('rotten');
+    expect(runInputs(free, wrong[1].inputs, 3600).fruits[1].stage).toBe('rotten');
   });
 
   it('수치: 깊은 사과는 평평한 곳이라면 닿기 전에 썩을 신선도지만, 최선으로 가면 55% 넘게 남는다', () => {

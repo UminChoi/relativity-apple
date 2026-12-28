@@ -9,6 +9,7 @@ import { encodeInputs } from '../src/levels/replay';
 export type Action =
   | { to: [number, number]; tol?: number }
   | { wait: number } // 스텝 수
+  | { dash: [number, number] } // 이 방향으로 대시 키를 누르는 한 스텝
   | { until: (s: State) => boolean; max?: number }
   | { hold: Input; steps: number }
   | { hold: Input; until: (s: State) => boolean; max?: number };
@@ -50,6 +51,8 @@ export function runPlan(level: Level, plan: Action[], opts: { stopOnEnd?: boolea
           }
         } else stuck = 0;
       }
+    } else if ('dash' in a) {
+      doStep({ dx: a.dash[0], dy: a.dash[1], dash: true });
     } else if ('wait' in a) {
       for (let k = 0; k < a.wait && s.status === 'playing'; k++) doStep({ dx: 0, dy: 0 });
     } else if ('until' in a && !('hold' in a)) {

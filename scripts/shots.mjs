@@ -1,10 +1,14 @@
 // 개발용: 지정한 레벨·스텝의 화면을 찍는다.  node scripts/shots.mjs <폴더> <레벨:스텝[:p][:z]> ...
+//   --inputs "W300 R20" 을 붙이면 저장된 정답 대신 그 입력열을 재생한다.
 //   p = 정지(분석) 화면, z = 정지 후 휠로 축소. 스텝 대신 a(시작) m(중간) e(끝 직전) 도 된다. 레벨 0 = 레벨 선택 화면.
 import { mkdirSync } from 'node:fs';
 import { createServer } from 'vite';
 import { chromium } from 'playwright-core';
 
-const [dir, ...specs] = process.argv.slice(2);
+const argv = process.argv.slice(2);
+const ii = argv.indexOf('--inputs');
+const INPUTS = ii >= 0 ? argv.splice(ii, 2)[1] : undefined;
+const [dir, ...specs] = argv;
 mkdirSync(dir, { recursive: true });
 const server = await createServer({ server: { port: 5197, strictPort: false }, logLevel: 'error' });
 await server.listen();
@@ -25,7 +29,7 @@ for (const spec of specs) {
   if (n === 0) {
     await g(() => window.__game.select());
   } else {
-    await g((i) => { window.__game.start(i - 1); window.__game.setAuto(false); }, n);
+    await g(([i, inputs]) => { window.__game.start(i - 1, inputs); window.__game.setAuto(false); }, [n, INPUTS]);
     const len = await g(() => window.__game.solutionLength());
     const k = at === 'a' ? 0 : at === 'm' ? Math.floor(len / 2) : at === 'e' ? len - 2 : Number(at);
     await g((k) => window.__game.replay(k), k);

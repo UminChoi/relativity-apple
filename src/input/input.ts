@@ -6,6 +6,7 @@ const LEFT = ['KeyA', 'ArrowLeft'];
 const RIGHT = ['KeyD', 'ArrowRight'];
 const UP = ['KeyW', 'ArrowUp'];
 const DOWN = ['KeyS', 'ArrowDown'];
+const DASH = ['ShiftLeft', 'ShiftRight'];
 const GAME_KEYS = new Set([...LEFT, ...RIGHT, ...UP, ...DOWN, 'Space']);
 
 export interface InputHandlers {
@@ -20,6 +21,8 @@ export class InputState {
   mouseX = -1;
   mouseY = -1;
   mouseInside = false;
+  /** 대시 키가 눌렸고 아직 시뮬레이션에 전하지 않았다 */
+  private dashPressed = false;
   private dragging = false;
   private dragMoved = 0;
   private lastX = 0;
@@ -29,6 +32,7 @@ export class InputState {
     window.addEventListener('keydown', (e) => {
       if (GAME_KEYS.has(e.code)) e.preventDefault();
       if (!e.repeat) h.onKey(e.code, e);
+      if (!e.repeat && DASH.includes(e.code)) this.dashPressed = true;
       this.down.add(e.code);
     });
     window.addEventListener('keyup', (e) => this.down.delete(e.code));
@@ -75,5 +79,18 @@ export class InputState {
     const dx = (this.any(RIGHT) ? 1 : 0) - (this.any(LEFT) ? 1 : 0);
     const dy = (this.any(DOWN) ? 1 : 0) - (this.any(UP) ? 1 : 0);
     return { dx, dy };
+  }
+
+  /** 다음 시뮬레이션 스텝에 줄 입력. 대시는 키를 누른 순간 한 번만 전한다(누르고 있어도 반복되지 않는다). */
+  take(): Input {
+    const i = this.dir();
+    if (this.dashPressed) i.dash = true;
+    this.dashPressed = false;
+    return i;
+  }
+
+  /** 아직 전하지 않은 대시 입력을 버린다 (레벨을 새로 시작할 때) */
+  clearDash() {
+    this.dashPressed = false;
   }
 }
