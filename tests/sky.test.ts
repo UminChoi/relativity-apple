@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { LEVELS } from '../src/levels/levels';
 import { coordsAt, gridCell, gridCoords, screenCoords, spaceGrid, spaceIsFlat } from '../src/render/grid';
 import { TILE_PX } from '../src/render/pixel';
-import { makeSky, makeStarField, SKY_CELL, SKY_SIZE, SKY_TEXELS, skyObjects, skyTexel, STAR_COUNT, STAR_PIVOT, STAR_SIZE, STAR_SPIN, starAlphaAt, starTexel } from '../src/render/sky';
+import { makeSky, makeStarField, SKY_CELL, SKY_SIZE, SKY_TEXELS, skyObjects, skyTexel, STAR_COUNT, STAR_FADE_STEPS, STAR_LIFE, STAR_PERIOD_MAX, STAR_PERIOD_MIN, STAR_SIZE, starAlphaAt, starOffset, starPeriod, starTexel } from '../src/render/sky';
 import { spaceAt } from '../src/sim/field';
 import { createState } from '../src/sim/sim';
 
@@ -13,7 +13,7 @@ const level = (id: number) => createState(LEVELS.find((l) => l.id === id)!);
 const CURVED = [6, 12, 14, 15];
 const quantile = (sorted: number[], p: number) => sorted[Math.floor(p * (sorted.length - 1))];
 /** 하늘 텍셀 좌표 (끊지 않은 값) */
-const texel = (s: ReturnType<typeof level>, g: ReturnType<typeof spaceGrid>, x: number, y: number) => coordsAt(g, s.width, s.height, x, y).map((c) => c * SKY_TEXELS) as [number, number];
+const texel = (s: ReturnType<typeof level>, g: ReturnType<typeof spaceGrid>, x: number, y: number) => coordsAt(g, x, y).map((c) => c * SKY_TEXELS) as [number, number];
 
 describe('하늘의 좌표 변환', () => {
   it('고유 거리 1 에 타일 하나 분량(20텍셀)이 들어간다', () => {
@@ -30,7 +30,7 @@ describe('하늘의 좌표 변환', () => {
       expect(spaceIsFlat(s)).toBe(true);
       const g = spaceGrid(s);
       for (const [x, y] of [[0.3, 0.7], [5.25, 3.5], [s.width - 0.1, s.height - 0.1], [-4, -2.5], [s.width + 7, 1]]) {
-        expect(coordsAt(g, s.width, s.height, x, y)).toEqual([x, y]);
+        expect(coordsAt(g, x, y)).toEqual([x, y]);
       }
     }
   });
@@ -98,11 +98,11 @@ describe('하늘의 좌표 변환', () => {
       const s = level(id), g = spaceGrid(s);
       const w = 64, h = 36, cam = { cx: s.width / 2, cy: s.height / 2, scale: 2.5 };
       const uv = new Float32Array(w * h * 2);
-      screenCoords(g, s.width, s.height, cam, w, h, uv);
+      screenCoords(g, cam, w, h, uv);
       for (let py = 0; py < h; py += 5) for (let px = 0; px < w; px += 3) {
         const wx = (px + 0.5 - w / 2) / cam.scale + cam.cx, wy = (py + 0.5 - h / 2) / cam.scale + cam.cy;
         const k = (py * w + px) * 2;
-        const [u, v] = coordsAt(g, s.width, s.height, wx, wy);
+        const [u, v] = coordsAt(g, wx, wy);
         expect(uv[k]).toBeCloseTo(u, 3);
         expect(uv[k + 1]).toBeCloseTo(v, 3);
         if (wx >= 0 && wx <= s.width && wy >= 0 && wy <= s.height) {
@@ -116,14 +116,23 @@ describe('하늘의 좌표 변환', () => {
     }
   });
 
-  it('맵 밖은 가장자리에서 평탄하게 이어진다 (끊김 없음)', () => {
+  it('주인공이 갈 수 있는 범위(보이지 않는 경계) 밖은 가장자리에서 평탄하게 이어진다 (끊김 없음). 범위 안은 맵 밖이어도 실제 계량 그대로', () => {
     const s = level(15), g = spaceGrid(s);
-    const [u0, v0] = coordsAt(g, s.width, s.height, s.width, 4);
-    const [u1, v1] = coordsAt(g, s.width, s.height, s.width + 3, 4);
+    const edge = s.bounds.x1;
+    const [u0, v0] = coordsAt(g, edge, 4);
+    const [u1, v1] = coordsAt(g, edge + 3, 4);
     expect(u1 - u0).toBeCloseTo(3, 6);
     expect(v1).toBeCloseTo(v0, 6);
-    const [u2] = coordsAt(g, s.width, s.height, s.width + 1e-6, 4);
+    const [u2] = coordsAt(g, edge + 1e-6, 4);
     expect(u2).toBeCloseTo(u0, 4);
+    // 맵의 위쪽 끝(블랙홀 바로 위)은 블랙홀의 장이 아직 닿는 곳이다: 맵 밖에서도 격자 좌표의 기울기가 S 를 따른다
+    expect(s.bounds.x1).toBeGreaterThan(s.width + 1);
+    const x = 21, y = -0.6, h = 0.25;
+    const [a] = coordsAt(g, x - h, y), [b] = coordsAt(g, x + h, y), [c] = coordsAt(g, x, y - h), [d] = coordsAt(g, x, y + h);
+    const slope = Math.hypot(b - a, d - c) / (2 * h); // |∇U| = S
+    expect(spaceAt(s, x, y)).toBeGreaterThan(1.01);
+    expect(slope).toBeGreaterThan(1.01);
+    expect(Math.abs(slope / spaceAt(s, x, y) - 1)).toBeLessThan(0.05);
   });
 });
 
@@ -163,31 +172,75 @@ describe('하늘 그림', () => {
     expect(colors.size).toBeLessThanOrEqual(24);
   });
 
-  it('별은 드물다: 화면(21×12타일)에 수십 개', () => {
+  it('별은 아주 드물다: 그림 전체에 수십 개, 화면(21×12타일)에 한 번에 떠 있는 것은 열 개 안쪽', () => {
     const f = makeStarField();
-    let centers = 0;
-    for (let k = 0; k < f.length; k += 2) if (f[k] >= 2 || (f[k] === 1 && f[k + 1] >= 0)) centers += f[k] ? 1 : 0;
-    expect(centers).toBeGreaterThanOrEqual(STAR_COUNT * 0.9);
-    const perScreen = STAR_COUNT * (21 * 12) / (STAR_SIZE / SKY_TEXELS) ** 2;
-    expect(perScreen).toBeGreaterThan(20);
-    expect(perScreen).toBeLessThan(90);
+    let texels = 0;
+    for (let k = 0; k < f.length; k += 2) if (f[k]) texels++;
+    expect(texels).toBeGreaterThanOrEqual(STAR_COUNT * 0.9);
+    expect(STAR_COUNT).toBeLessThanOrEqual(60);
+    const perScreen = (STAR_COUNT * (21 * 12)) / (STAR_SIZE / SKY_TEXELS) ** 2;
+    expect(perScreen * STAR_LIFE).toBeGreaterThan(1);
+    expect(perScreen * STAR_LIFE).toBeLessThan(10);
+    // 실제로 세어 본다: 여러 시각에 보이는 별(가운데 도트)의 수
+    const stars: [number, number][] = [];
+    for (let k = 0; k < f.length; k += 2) if (f[k] >= 2) stars.push([f[k], f[k + 1]]);
+    let most = 0, sum = 0, n = 0;
+    for (let t = 0; t < 300; t += 0.7) {
+      const visible = stars.filter(([lv, ph]) => starAlphaAt(lv, ph, t) > 0).length;
+      most = Math.max(most, visible);
+      sum += visible;
+      n++;
+    }
+    // 그림 전체(화면의 2.6배 넓이)에서 평균적으로 STAR_LIFE 만큼만 보인다
+    expect(sum / n / stars.length).toBeGreaterThan(STAR_LIFE * 0.7);
+    expect(sum / n / stars.length).toBeLessThan(STAR_LIFE * 1.3);
+    expect(most).toBeLessThan(stars.length * 0.7);
   });
 
-  it('별은 하늘 좌표 안에서 천천히 돈다: t = 0 에서는 제자리, 중심은 언제나 제자리', () => {
-    expect(starTexel(3.26, 7.11, 0)).toEqual([Math.floor(3.26 * SKY_TEXELS), Math.floor(7.11 * SKY_TEXELS)]);
-    const wrapS = (c: number) => Math.floor(c * SKY_TEXELS) & (STAR_SIZE - 1);
-    expect(starTexel(STAR_PIVOT[0], STAR_PIVOT[1], 100)).toEqual([wrapS(STAR_PIVOT[0]), wrapS(STAR_PIVOT[1])]);
-    expect(STAR_SPIN).toBeGreaterThan(0);
-    expect(STAR_SPIN).toBeLessThan(0.05);
-    expect(starTexel(3, 7, 10)).not.toEqual(starTexel(3, 7, 0));
+  it('별은 하늘 좌표에 고정되어 있다 (돌지 않는다): 같은 자리는 언제나 같은 텍셀', () => {
+    expect(starTexel(3.26, 7.11)).toEqual([Math.floor(3.26 * SKY_TEXELS), Math.floor(7.11 * SKY_TEXELS)]);
+    expect(starTexel(3.26 + STAR_SIZE / SKY_TEXELS, 7.11)).toEqual(starTexel(3.26, 7.11)); // 되풀이
   });
 
-  it('별의 밝기는 단계로 끊긴다', () => {
+  it('별의 수명 주기: 안 보이다가 서서히 밝아지고, 다시 서서히 어두워져 사라진다. 되풀이된다', () => {
     expect(starAlphaAt(0, 0, 1)).toBe(0);
-    const seen = new Set<number>();
-    for (let t = 0; t < 30; t += 0.1) seen.add(starAlphaAt(3, 40, t));
-    expect(seen.size).toBeLessThanOrEqual(3);
-    expect(Math.max(...seen)).toBe(255);
+    for (const phase of [0, 40, 133, 255]) {
+      const P = starPeriod(phase);
+      expect(P).toBeGreaterThanOrEqual(STAR_PERIOD_MIN);
+      expect(P).toBeLessThanOrEqual(STAR_PERIOD_MAX);
+      // 이 별이 나타나는 시각 (주기 안의 위상이 0 이 되는 때)
+      const t0 = (1 - starOffset(phase)) * P;
+      const at = (frac: number) => starAlphaAt(3, phase, t0 + frac * P);
+      // 주기의 STAR_LIFE 동안만 보인다
+      expect(at(STAR_LIFE + 0.02)).toBe(0);
+      expect(at(0.6)).toBe(0);
+      expect(at(0.98)).toBe(0);
+      expect(at(STAR_LIFE / 2)).toBe(255); // 한가운데에서 가장 밝다
+      // 밝아지는 동안 줄지 않고, 어두워지는 동안 늘지 않는다
+      let prev = 0;
+      for (let k = 1; k <= 20; k++) {
+        const a = at((STAR_LIFE / 2) * (k / 20));
+        expect(a).toBeGreaterThanOrEqual(prev);
+        prev = a;
+      }
+      for (let k = 1; k < 20; k++) {
+        const a = at(STAR_LIFE / 2 + (STAR_LIFE / 2) * (k / 20));
+        expect(a).toBeLessThanOrEqual(prev);
+        prev = a;
+      }
+      expect(at(0.01)).toBeLessThan(255); // 갑자기 켜지지 않는다
+      expect(at(STAR_LIFE - 0.01)).toBeLessThan(255);
+      // 다음 주기에 똑같이 되풀이된다
+      expect(at(1 + STAR_LIFE / 2)).toBe(255);
+      // 밝기는 단계로 끊긴다
+      const seen = new Set<number>();
+      for (let k = 0; k <= 200; k++) seen.add(at(k / 200));
+      expect(seen.size).toBeLessThanOrEqual(STAR_FADE_STEPS + 1);
+      expect(seen.size).toBeGreaterThanOrEqual(3);
+    }
+    // 별마다 주기와 위상이 달라 한꺼번에 깜빡이지 않는다
+    expect(new Set(Array.from({ length: 256 }, (_, p) => starPeriod(p))).size).toBeGreaterThan(8);
+    expect(new Set(Array.from({ length: 256 }, (_, p) => starOffset(p))).size).toBeGreaterThan(100);
   });
 });
 
@@ -203,13 +256,24 @@ describe('렌더러에서의 하늘', () => {
     expect(grid).not.toContain('gridCoords(');
     expect(sky).not.toContain('spaceAt(');
   });
-  it('순서: 바닥 → 하늘 → 격자 → 물체, 플레이 화면에서는 예전의 화면 고정 별을 그리지 않는다', () => {
-    const iGround = draw.indexOf('this.drawGround('), iSky = draw.indexOf('this.drawSky('), iGrid = draw.indexOf('this.drawGrid('), iHero = draw.indexOf('this.drawHero(');
-    expect(iGround).toBeGreaterThan(-1);
-    expect(iSky).toBeGreaterThan(iGround);
-    expect(iGrid).toBeGreaterThan(iSky);
-    expect(iHero).toBeGreaterThan(iGrid);
+  it('순서: 하늘(배경) → 격자 → 시간장(색조, 등고선) → 벽·균열 → 블랙홀 → 물체 → 값·UI. 두 장은 배경 바로 위, 다른 모든 것의 아래', () => {
+    const order = ['this.drawSky(', 'this.drawGrid(', 'this.drawTimeTint(', 'this.strokeContours(', 'this.drawParticles(', 'this.drawGround(', 'this.drawHoles(', 'this.drawSwitches(', 'this.drawDoors(', 'this.drawFruits(', 'this.drawBoxes(', 'this.drawHero(', 'this.drawTimers(', 'this.drawHud('];
+    const at = order.map((name) => draw.indexOf(name));
+    at.forEach((i, k) => {
+      expect(i, order[k]).toBeGreaterThan(-1);
+      if (k > 0) expect(i, `${order[k - 1]} → ${order[k]}`).toBeGreaterThan(at[k - 1]);
+    });
+    // 장을 그리는 것은 벽보다 뒤에 다시 나오지 않는다
+    const afterGround = draw.slice(draw.indexOf('this.drawGround('));
+    for (const name of ['this.drawSky(', 'this.drawGrid(', 'this.drawTimeTint(', 'this.strokeContours(']) expect(afterGround, name).not.toContain(name);
     expect(draw).not.toContain('this.drawStars(');
+  });
+  it('바닥 타일은 그리지 않는다 (열린 공간): 벽과 균열만 그린다', () => {
+    const ground = src.slice(src.indexOf('private drawGround'), src.indexOf('private drawTimeTint'));
+    expect(ground).not.toContain('art.floor');
+    expect(ground).toContain('art.wall');
+    expect(ground).toContain('COLOR_RIFT');
+    expect(src).not.toContain('art.floor');
   });
   it('최근접 샘플링: 텍셀을 섞지 않고 그대로 가져온다 (Math.floor), 과장 계수 없음', () => {
     const sky = src.slice(src.indexOf('private drawSky'));

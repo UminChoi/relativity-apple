@@ -4,6 +4,7 @@
 //   node scripts/record.mjs --out playtest3.mp4 --levels 1,6,15          (블랙홀 레벨 중심)
 //   node scripts/record.mjs --out playtest4.mp4 --levels 17@0,4,16,17@1,17   (분해·대시. 17@0 = 레벨 17의 첫 번째 오답 입력열: 실패 장면)
 //   node scripts/record.mjs --out playtest6.mp4 --levels 6,15            (공간 격자 확인용)
+//   node scripts/record.mjs --out playtest10.mp4 --levels 1=L80_W40_R180,6,15   (1=... : 레벨 1 을 그 입력열로. 화면 밖으로 나갔다 돌아온다)
 //   --no-audio 를 붙이면 무음. 효과음은 게임의 Sfx 코드를 OfflineAudioContext 로 돌려 만든다.
 import { rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -31,8 +32,12 @@ const PAUSES = {
   // 마지막 한 입: 대시 직후, 몸이 다한 채 유예 중일 때
   17: [{ at: 292, frames: 150, zoom: false }],
 };
-// 장면: "레벨" 은 저장된 정답, "레벨@k" 는 그 레벨의 k번째 오답 입력열(실패해야 한다)
+// 장면: "레벨" 은 저장된 정답, "레벨@k" 는 그 레벨의 k번째 오답 입력열(실패해야 한다), "레벨=입력열" 은 직접 준 입력열(_ 로 띄어 쓴다. 클리어해야 한다)
 const PLAN = (arg('--levels') ?? '1,3,5,6,8').split(',').map((tok) => {
+  if (tok.includes('=')) {
+    const [n, inputs] = tok.split('=');
+    return { n: Number(n), wrong: undefined, inputs: inputs.replace(/_/g, ' '), pauses: [] };
+  }
   const [n, wrong] = tok.split('@').map(Number);
   return { n, wrong, pauses: wrong === undefined ? PAUSES[n] ?? [] : [] };
 });
@@ -80,9 +85,9 @@ await g(async () => {
 });
 await grab(90);
 
-for (const { n, wrong, pauses } of PLAN) {
+for (const { n, wrong, inputs, pauses } of PLAN) {
   const want = wrong === undefined ? 'won' : 'failed';
-  await g(([i, k]) => window.__game.start(i - 1, k === undefined || k === null ? undefined : window.__wrong.filter((w) => w.level === i)[k].inputs), [n, wrong ?? null]);
+  await g(([i, k, inputs]) => window.__game.start(i - 1, inputs ?? (k === undefined || k === null ? undefined : window.__wrong.filter((w) => w.level === i)[k].inputs)), [n, wrong ?? null, inputs ?? null]);
   await page.waitForTimeout(300); // 레벨 시작 때 밝아지는 효과가 끝난 뒤부터 찍는다
   await grab(45);
   const len = await g(() => window.__game.solutionLength());

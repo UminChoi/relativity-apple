@@ -47,7 +47,7 @@ function crossing(s: State, u: DistanceField, v: DistanceField, n: number, m: nu
   let best = Infinity, x = 0, y = 0;
   for (let j = 4; j < u.ny - 4; j += 2) for (let i = 4; i < u.nx - 4; i += 2) {
     const d = Math.abs(u.data[j * u.nx + i] - n) + Math.abs(v.data[j * u.nx + i] - m);
-    if (d < best) [best, x, y] = [d, i * u.step, j * u.step];
+    if (d < best) [best, x, y] = [d, u.x0 + i * u.step, u.y0 + j * u.step];
   }
   if (best > 0.6) return null;
   for (let k = 0; k < 20; k++) {
@@ -137,7 +137,8 @@ describe('격자의 휘어짐이 실제 S 와 일치한다', () => {
       expect(r.length).toBeGreaterThan(400);
       expect(Math.abs(quantile(r, 0.5) - 1)).toBeLessThan(0.01);
       expect(quantile(r, 0.01)).toBeGreaterThan(0.95);
-      expect(quantile(r, 0.99)).toBeLessThan(1.05);
+      // 열린 맵: 빽빽한 곳을 맵 밖으로 돌아가는 최단 경로가 생겨서, 경로가 갈리는 선(꺾임) 위의 표본이 조금 늘었다
+      expect(quantile(r, 0.99)).toBeLessThan(1.08);
       expect(r[0]).toBeGreaterThan(0.9);
       expect(r[r.length - 1]).toBeLessThan(1.3);
     });
@@ -241,7 +242,7 @@ describe('기준점을 고정하면 격자는 장에만 달려 있다 (주인공
     s.spaceSrc[0].cur = s.spaceSrc[0].from = s.spaceSrc[0].to = -1;
     expect(gridKey(s)).not.toBe(before);
     const sparse = sampleField(spaceGrid(s).u!, 16, 3.5) - sampleField(spaceGrid(s).u!, 7, 3.5);
-    expect(dense).toBeGreaterThan(17); // 9타일 × 2
+    expect(dense).toBeGreaterThan(15); // 9타일 × 2 에 조금 못 미친다: 맵 밖(열린 곳)의 덜 빽빽한 곳으로 돌아가는 길이 더 짧다
     expect(sparse).toBeLessThan(5); // 9타일 × ½
   });
 });
@@ -251,7 +252,7 @@ describe('렌더러', () => {
   const body = src.slice(src.indexOf('private drawGrid('), src.indexOf('private drawHoles('));
 
   it('공간장은 격자 하나로만 그린다: 점 농도, 휘어짐을 키운 격자, 보조 격자선, 밀도 등고선 긋기가 없다', () => {
-    expect(src).toMatch(/this\.drawGrid\(state, cam/);
+    expect(src).toMatch(/this\.drawGrid\(cam, view\.paused\)/);
     expect(src).not.toMatch(/drawDensity|densityLevel|densityDot|drawWarp|warpOffset|lineAlpha|lineOrder|WARP_GAIN/);
     expect(src).not.toMatch(/strokeContours\(cam, sCont/);
     expect(src).toMatch(/labelContours\(cam, sCont/); // 정지 중의 밀도 값은 그대로 적는다
@@ -259,20 +260,20 @@ describe('렌더러', () => {
 
   it('격자는 화면이 아니라 월드 좌표로 계산한다: 픽셀의 월드 좌표에서 격자 좌표를 읽는다 (기준점인 주인공 위치는 풀이기만 안다)', () => {
     // 화면 픽셀마다의 격자 좌표는 카메라로 구한 월드 좌표에서 읽는다 (배경의 하늘과 함께 쓰는 한 벌의 값)
-    expect(body).toMatch(/screenCoords\(this\.grid, state\.width, state\.height, cam, w, h, this\.uv\)/);
+    expect(body).toMatch(/screenCoords\(this\.grid, [^;]*cam, w, h, this\.uv\)/);
     expect(body).toMatch(/gridCell\(uv\[p\]\)/);
-    expect(body).toMatch(/cam\.cx/);
     expect(body).not.toMatch(/hero/);
     // 색은 한 가지, 선은 한 종류
     expect(src.match(/GRID_COLOR\[/g)!.length).toBe(3);
   });
 
-  it('겹치는 순서: 시간장(색조 → 등고선)이 먼저, 공간장(격자)이 그 위, 물체와 값 표시는 더 위', () => {
+  it('겹치는 순서: 공간장(격자) → 시간장(색조 → 등고선) → 벽·균열 → 물체 → 값 표시. 장은 벽과 물체보다 아래', () => {
     const draw = src.slice(src.indexOf('draw(state: State, view: ViewOpts)'));
-    const ground = draw.indexOf('this.drawGround('), grid = draw.indexOf('this.drawGrid('), hero = draw.indexOf('this.drawHero(');
-    expect(draw.indexOf('this.strokeContours(cam, tCont')).toBeGreaterThan(ground);
-    expect(draw.lastIndexOf('this.strokeContours(cam, tCont')).toBeLessThan(grid);
-    expect(hero).toBeGreaterThan(grid);
+    const ground = draw.indexOf('this.drawGround('), grid = draw.indexOf('this.drawGrid('), tint = draw.indexOf('this.drawTimeTint('), hero = draw.indexOf('this.drawHero(');
+    expect(tint).toBeGreaterThan(grid);
+    expect(draw.indexOf('this.strokeContours(cam, tCont')).toBeGreaterThan(tint);
+    expect(draw.lastIndexOf('this.strokeContours(cam, tCont')).toBeLessThan(ground);
+    expect(hero).toBeGreaterThan(ground);
     expect(draw.indexOf('this.labelContours(cam, tCont')).toBeGreaterThan(hero);
     expect(draw.indexOf('this.drawMouseInfo(')).toBeGreaterThan(hero);
   });

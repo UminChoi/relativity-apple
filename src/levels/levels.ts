@@ -2,14 +2,21 @@
 // 수치를 고치면 `npm run gen` 으로 정답/오답 입력열을 다시 만들고 `npm test` 로 확인한다.
 import type { Level } from '../sim/types';
 
+// 벽은 퍼즐에 필요한 것만 둔다 (길을 막아야 하는 곳). 맵의 둘레는 열려 있고, 맵 밖으로도 걸어 나갈 수 있다
+// (무대 밖 조금 떨어진 곳에 보이지 않는 경계가 있다: src/sim/stage.ts). 맵의 크기는 화면에 다 보여야 하는 범위다.
+// 길을 막는 벽이나 균열이 맵의 가장자리까지 닿아 있으면, 가장자리 타일을 'W'(벽) 또는 ' '(균열)로 두어 맵 밖으로 이어지게 한다
+// — 그러지 않으면 맵 바깥으로 돌아서 지나갈 수 있다.
 const wall = (n: number) => '#'.repeat(n);
 const room = (n: number) => '#' + '.'.repeat(n - 2) + '#';
+const open = (n: number) => '.'.repeat(n);
+/** 열린 공간 n × rows */
+const field = (n: number, rows: number) => Array.from({ length: rows }, () => open(n));
 
 // ---------------- 1: 이동과 먹기 ----------------
 const L1: Level = {
   id: 1,
   name: '사과',
-  map: [wall(14), room(14), room(14), room(14), room(14), room(14), room(14), wall(14)],
+  map: field(14, 8),
   time: [],
   space: [],
   entities: [
@@ -23,16 +30,8 @@ const L1: Level = {
 const L2: Level = {
   id: 2,
   name: '빠른 우회로',
-  map: [
-    wall(44),
-    room(44),
-    '#.' + wall(40) + '.#',
-    room(44),
-    room(44),
-    room(44),
-    room(44),
-    wall(44),
-  ],
+  // 위쪽 통로와 아래쪽을 가르는 벽 하나만 남긴다 (비스듬히 가로질러 내려가는 길을 막는다)
+  map: [open(44), open(44), '..' + wall(40) + '..', ...field(44, 5)],
   time: [{ shape: 'rect', pos: [22, 6.25], size: [44, 1.5], strength: 2, falloff: 3 }],
   space: [],
   // 분해: 정답에서 먹지 않고 버티는 가장 긴 구간(9.9초)의 약 1.4배
@@ -48,19 +47,7 @@ const L2: Level = {
 const L3: Level = {
   id: 3,
   name: '느린 지름길',
-  map: [
-    wall(36),
-    room(36),
-    room(36),
-    room(36),
-    room(36),
-    room(36),
-    room(36),
-    room(36),
-    room(36),
-    room(36),
-    wall(36),
-  ],
+  map: field(36, 11),
   time: [{ shape: 'rect', pos: [18, 5.5], size: [18, 1], strength: 0.5, falloff: 3 }],
   space: [],
   entities: [
@@ -75,7 +62,7 @@ const L3: Level = {
 const L4: Level = {
   id: 4,
   name: '씨앗',
-  map: [wall(23), room(23), room(23), room(23), room(23), room(23), room(23), room(23), wall(23)],
+  map: field(23, 9),
   time: [{ shape: 'circle', pos: [14.5, 4.5], size: 1, strength: 0.5, falloff: 3 }],
   space: [],
   // 분해: 정답에서 먹지 않고 버티는 가장 긴 구간(11.5초)의 약 1.4배
@@ -88,6 +75,7 @@ const L4: Level = {
 };
 
 // ---------------- 5: 문과 세상의 속도 ----------------
+// 문을 돌아서 지나갈 수 없어야 하므로 이 레벨은 둘레의 벽을 그대로 둔다 (닫힌 건물 하나).
 // 두 문(둘 다 T=1)은 동시에 열렸다 닫힌다. 위쪽 직선(T=1)으로는 한 번 열린 동안 둘 다 지날 수 없고,
 // 다음 열림까지 기다리면 사과가 썩는다. 통로 아래쪽 시간이 빠른 영역(중심 ×2)을 깊이 지나면 세상이 느려져 통과한다.
 const L5_MID = '#...#' + '.'.repeat(30) + '#' + '.'.repeat(7) + '#';
@@ -112,11 +100,13 @@ const L5: Level = {
 // ---------------- 6: 작아지기 ----------------
 // 가운데 벽 맨 아래에 폭 0.5타일의 틈('T')이 있다. 틈을 중심으로 한 밀도 높은 영역(중심 ×2) 깊숙이 들어가
 // 0.4타일로 작아져야 지난다. 작아진 만큼 길이 멀어져 시간이 더 든다.
-const L6_ROW = '#' + '.'.repeat(9) + '#' + '.'.repeat(9) + '#';
+// 가운데 벽은 맵 밖으로도 이어진다 (위아래 끝의 'W'): 돌아서 갈 수 없다. 틈 아래의 벽도 마찬가지.
+const L6_ROW = open(10) + '#' + open(10);
+const L6_END = open(10) + 'W' + open(10);
 const L6: Level = {
   id: 6,
   name: '좁은 틈',
-  map: [wall(21), L6_ROW, L6_ROW, L6_ROW, L6_ROW, L6_ROW, L6_ROW, '#' + '.'.repeat(9) + 'T' + '.'.repeat(9) + '#', wall(21)],
+  map: [L6_END, L6_ROW, L6_ROW, L6_ROW, L6_ROW, L6_ROW, L6_ROW, open(10) + 'T' + open(10), L6_END],
   time: [],
   space: [{ shape: 'circle', pos: [10.5, 7.75], size: 1.5, strength: 2, falloff: 3 }],
   entities: [
@@ -128,11 +118,12 @@ const L6: Level = {
 // ---------------- 7: 커지기 ----------------
 // 밀도 낮은 영역(중심 ×0.5)에서 1.6타일로 커져 첫 균열(x=8)을 건너고, 커진 몸으로 상자를 오른쪽 발판까지 민다.
 // 발판이 눌린 동안 두 번째 균열(x=18) 주변의 밀도가 낮아져 다시 커져서 건널 수 있다.
-const L7_ROW = '#' + '.'.repeat(7) + ' ' + '.'.repeat(9) + ' ' + '.'.repeat(3) + '#';
+// 두 균열은 맵의 위아래 끝까지 닿아 있어 맵 밖으로도 이어진다 (돌아서 갈 수 없다).
+const L7_ROW = open(8) + ' ' + open(9) + ' ' + open(4);
 const L7: Level = {
   id: 7,
   name: '균열과 상자',
-  map: [wall(23), L7_ROW, L7_ROW, L7_ROW, L7_ROW, L7_ROW, wall(23)],
+  map: Array.from({ length: 7 }, () => L7_ROW),
   time: [],
   space: [
     { shape: 'rect', pos: [9, 3.5], size: [6, 7], strength: 0.5, falloff: 3 },
@@ -150,16 +141,21 @@ const L7: Level = {
 // 씨앗 주변은 시간이 느리다(×0.25). 토글 스위치를 밟아 ×4로 만들어 씨앗을 키우고,
 // 사과가 되면 다시 밟아 느리게 되돌린 뒤 먼 길을 돌아 먹으러 간다. 되돌리지 않으면 가는 동안 썩는다.
 // 길목(오른쪽)은 시간이 느린 구역이라, 지나는 동안 세상이 빨리 흐른다.
-const L8_WALL = '#'.repeat(19) + '..#';
+// 위아래를 가르는 벽은 왼쪽으로 맵 밖까지 이어지고('W'), 오른쪽 끝의 벽은 위아래로 맵 밖까지 이어진다:
+// 씨앗으로 가는 길은 오른쪽 끝의 좁은 길목(느린 구역 한가운데) 하나뿐이다.
+const L8_WALL = 'W' + '#'.repeat(18) + '..#';
+const L8_ROW = open(21) + '#';
+const L8_END = open(21) + 'W';
 const L8: Level = {
   id: 8,
   name: '씨앗의 시간',
-  map: [wall(22), room(22), room(22), L8_WALL, room(22), room(22), room(22), room(22), room(22), wall(22)],
+  map: [L8_END, L8_ROW, L8_ROW, L8_WALL, L8_ROW, L8_ROW, L8_ROW, L8_ROW, L8_ROW, L8_END],
   time: [
     { shape: 'circle', pos: [4.5, 6.5], size: 1, strength: 0.25, falloff: 2 },
     // 씨앗으로 가는 길목의 느린 구역. 여기를 지나는 동안 세상이 빨리 흘러서,
     // 빠르게 해 둔 채(×4) 먼저 건너가 씨앗 옆에서 기다리는 방법은 통하지 않는다.
-    { shape: 'rect', pos: [17, 5], size: [12, 12], strength: 0.25, falloff: 3 },
+    // 맵 밖(위아래)으로 돌아서 피할 수 없게, 보이지 않는 경계까지 덮는다 (맵 안의 값은 예전과 같다).
+    { shape: 'rect', pos: [17, 5], size: [12, 18], strength: 0.25, falloff: 3 },
   ],
   space: [],
   // 분해: 정답에서 먹지 않고 버티는 가장 긴 구간(19.3초)의 약 1.4배
@@ -181,7 +177,7 @@ const L8: Level = {
 const L9: Level = {
   id: 9,
   name: '두 사과',
-  map: [wall(30), room(30), room(30), room(30), room(30), room(30), room(30), room(30), wall(30)],
+  map: field(30, 9),
   time: [{ shape: 'circle', pos: [24.5, 4.5], size: 1.5, strength: 2, falloff: 3 }],
   space: [],
   entities: [
@@ -197,7 +193,7 @@ const L9: Level = {
 const L10: Level = {
   id: 10,
   name: '눌러 두기',
-  map: [wall(46), room(46), room(46), room(46), room(46), room(46), wall(46)],
+  map: field(46, 7),
   time: [{ shape: 'rect', pos: [24.5, 3.5], size: [33, 8], strength: 1, falloff: 2 }],
   space: [],
   entities: [
@@ -211,12 +207,14 @@ const L10: Level = {
 // ---------------- 11: 문에 끼운 상자 (문 + 상자 + 사과 둘) ----------------
 // 문은 처음 2.5초만 열려 있고 그 뒤로 한참 닫힌다. 왼쪽 구석의 사과는 곧 썩으니 먼저 먹어야 하는데,
 // 다녀오면 문이 닫혀 있다. 문 위에 무언가 있으면 닫히지 않으므로, 상자를 문턱에 밀어 넣어 두고 다녀온다.
-const L11_ROW = '#' + '.'.repeat(12) + '#' + '.'.repeat(8) + '#';
-const L11_DOOR_ROW = '#' + '.'.repeat(21) + '#';
+// 문이 달린 벽은 위아래로 맵 밖까지 이어진다 ('W'): 문을 돌아서 갈 수 없다.
+const L11_ROW = open(13) + '#' + open(9);
+const L11_END = open(13) + 'W' + open(9);
+const L11_DOOR_ROW = open(23);
 const L11: Level = {
   id: 11,
   name: '문턱의 상자',
-  map: [wall(23), L11_ROW, L11_ROW, L11_DOOR_ROW, L11_DOOR_ROW, L11_ROW, L11_ROW, wall(23)],
+  map: [L11_END, L11_ROW, L11_ROW, L11_DOOR_ROW, L11_DOOR_ROW, L11_ROW, L11_ROW, L11_END],
   time: [],
   space: [],
   entities: [
@@ -235,7 +233,7 @@ const L11: Level = {
 const L12: Level = {
   id: 12,
   name: '겹친 장',
-  map: [wall(40), ...Array.from({ length: 10 }, () => room(40)), wall(40)],
+  map: field(40, 12),
   time: [
     { shape: 'rect', pos: [20, 2], size: [26, 1], strength: 2, falloff: 2 },
     { shape: 'rect', pos: [20, 9], size: [26, 1], strength: 2, falloff: 2 },
@@ -254,11 +252,13 @@ const L12: Level = {
 // 높이 1.5타일의 복도 한가운데를 순찰 장애물이 왕복한다. 평소 크기(0.8)로는 옆으로 비켜 갈 자리가 없다.
 // 복도는 밀도 높은 곳(중심 ×2)이라 들어갈수록 작아지고(0.4), 벽에 붙어 가면 장애물 옆으로 지나갈 수 있다.
 // 작아진 만큼 복도가 길어져 시간이 든다.
-const L13_SIDE = '#' + '.'.repeat(6) + '#'.repeat(16) + '.'.repeat(6) + '#';
+// 복도의 위아래 벽만 남긴다. 복도 입구(왼쪽 끝)에서 위아래로 벽이 맵 밖까지 이어져('W') 복도를 돌아서 갈 수 없다.
+const L13_POST = open(7) + '#' + open(22);
+const L13_END = open(7) + 'W' + open(22);
 const L13: Level = {
   id: 13,
   name: '비켜 가기',
-  map: [wall(30), L13_SIDE, L13_SIDE, room(30), '#' + '.'.repeat(6) + 'B'.repeat(16) + '.'.repeat(6) + '#', L13_SIDE, wall(30)],
+  map: [L13_END, L13_POST, open(7) + wall(16) + open(7), open(30), open(7) + 'B'.repeat(16) + open(7), L13_POST, L13_END],
   time: [],
   space: [{ shape: 'rect', pos: [15, 3.75], size: [10, 2], strength: 2, falloff: 3 }],
   entities: [
@@ -272,11 +272,14 @@ const L13: Level = {
 // 가운데 방은 밀도가 높다(×2). 작아져서 좁은 틈으로 들어간 뒤, 토글을 밟아 밀도를 낮추고(×0.5) 커져서 균열을 건너 사과를 먹는다.
 // 출발점의 씨앗은 그동안 자란다. 돌아올 때는 커진 채로 균열을 건너고, 토글을 다시 밟아 작아져야 틈을 지나 씨앗의 사과에 닿는다.
 // 씨앗부터 기다리면 건너편 사과가 썩는다.
-const L14_ROW = '#' + '.'.repeat(6) + '#' + '.'.repeat(7) + ' ' + '.'.repeat(5) + '#';
+// 틈이 있는 벽과 균열은 위아래로 맵 밖까지 이어진다.
+const L14_REST = open(7) + ' ' + open(6);
+const L14_ROW = open(7) + '#' + L14_REST;
+const L14_END = open(7) + 'W' + L14_REST;
 const L14: Level = {
   id: 14,
   name: '왕복',
-  map: [wall(22), L14_ROW, L14_ROW, L14_ROW, L14_ROW, '#' + '.'.repeat(6) + 'T' + '.'.repeat(7) + ' ' + '.'.repeat(5) + '#', wall(22)],
+  map: [L14_END, L14_ROW, L14_ROW, L14_ROW, L14_ROW, open(7) + 'T' + L14_REST, L14_END],
   time: [],
   space: [{ shape: 'rect', pos: [11.5, 3.5], size: [9, 7], strength: 2, falloff: 2 }],
   entities: [
@@ -299,12 +302,14 @@ const L14: Level = {
 //  - 씨앗이 사과가 되면 그 사과도 7배로 썩으니 곧바로 올라와야 한다. 머뭇거리면 올라오는 동안 썩는다.
 //  - 몸은 주인공 자신의 시간으로 분해되므로, 사과를 먹고 바로 나와 씨앗 옆(N = 1)에서 30초 넘게 기다리면 굶는다.
 //    깊은 곳에서는 자기 시간으로 6초만 기다리면 된다.
-const L15_ROW = room(32);
-const L15_HOLE_ROW = '#' + '.'.repeat(19) + '  ' + '.'.repeat(9) + '#';
+// 일부러 거대하게 만든 레벨: 화면에 맵 전체를 담지 않고 주인공을 따라가는 카메라를 쓴다 (camera: 'follow').
+const L15_ROW = open(32);
+const L15_HOLE_ROW = open(20) + '  ' + open(10);
 const L15: Level = {
   id: 15,
   name: '블랙홀',
-  map: [wall(32), ...Array.from({ length: 8 }, () => L15_ROW), L15_HOLE_ROW, L15_HOLE_ROW, ...Array.from({ length: 8 }, () => L15_ROW), wall(32)],
+  map: [...Array.from({ length: 9 }, () => L15_ROW), L15_HOLE_ROW, L15_HOLE_ROW, ...Array.from({ length: 9 }, () => L15_ROW)],
+  camera: 'follow',
   time: [],
   space: [],
   holes: [{ pos: [21, 10], horizon: 1.5, inner: 6, outer: 12 }],
@@ -327,7 +332,7 @@ const L15: Level = {
 const L16: Level = {
   id: 16,
   name: '대시',
-  map: [wall(23), room(23), room(23), room(23), room(23), room(23), wall(23)],
+  map: field(23, 7),
   time: [],
   space: [],
   dash: true,
@@ -345,7 +350,7 @@ const L16: Level = {
 const L17: Level = {
   id: 17,
   name: '마지막 한 입',
-  map: [wall(34), room(34), room(34), room(34), room(34), room(34), wall(34)],
+  map: field(34, 7),
   time: [],
   space: [],
   hunger: { time: 5 },

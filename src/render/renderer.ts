@@ -9,12 +9,13 @@ import { lapseAt, lengthScale, metricAt } from '../sim/metric';
 import type { Level, State } from '../sim/types';
 import { boxSizeAt, heroSizeAt, isVoid, tileChar, tileSolid } from '../sim/world';
 import { doorTimer, fruitTimers, routeInfo, timeRatioAt } from './analysis';
-import { followCamera, toScreen, toWorld, type Camera } from './camera';
+import { levelCamera, toScreen, toWorld, type Camera } from './camera';
 import { chainSegments, contours, type Region, type Segment } from './contours';
 import { makeParticles, refreshRatios, stepParticles, type Particle } from './particles';
 import { coordsAt, gridCell, HeroGridSolver, screenCoords, type SpaceGrid } from './grid';
 import { warpBox, warpDots, type Dots } from './objwarp';
-import { makeSky, makeStarField, SKY_SIZE, SKY_TEXELS, STAR_PIVOT, STAR_SIZE, STAR_SPIN, starAlphaAt } from './sky';
+import { edgeMark, type EdgeMark } from './offscreen';
+import { makeSky, makeStarField, SKY_SIZE, SKY_TEXELS, STAR_SIZE, starAlphaAt } from './sky';
 import { bayer, ditherLevel, pixelArc, pixelLine, TILE_PX } from './pixel';
 import { newSlime, slimePose, stepSlime, type SlimeAnim } from './slime';
 import {
@@ -37,8 +38,11 @@ const LEVEL_INSET = 0.03;
 const TIME_SOFT = 0.8;
 /** 시간 등고선의 농도: 평소 / 정지 중 */
 const TIME_LINE = 0.3, TIME_LINE_PAUSED = 0.75;
-/** 배경의 하늘이 바닥 위에서 비쳐 보이는 정도 (허공에서는 1) */
-const SKY_ON_FLOOR = 0.8;
+/** 균열(걸을 수 없는 허공 타일)의 색과, 걸을 수 있는 곳과 맞닿은 가장자리 줄의 색 */
+/** 화면 밖 주인공 표시의 색 (슬라임의 몸 색) */
+const COLOR_HERO_MARK = '#63e08a';
+const COLOR_RIFT = '#020308';
+const COLOR_RIFT_EDGE = '#5a6cb0';
 /** 별의 색 */
 const STAR_COLOR = [207, 216, 255];
 /** 공간 격자선의 색 [r, g, b] 과 농도 (평소 / 정지 중). 선은 이 한 종류뿐이다 */
@@ -80,7 +84,7 @@ export interface ViewOpts {
 }
 
 export function viewCamera(state: State, w: number, h: number, view: Pick<ViewOpts, 'panX' | 'panY' | 'zoom'>): Camera {
-  const c = followCamera(state, w, h);
+  const c = levelCamera(state, w, h);
   c.cx += view.panX;
   c.cy += view.panY;
   c.scale *= view.zoom;
@@ -279,10 +283,10 @@ export class Renderer {
     const [wx0, wy0] = toWorld(cam, this.w, this.h, 0, 0);
     const [wx1, wy1] = toWorld(cam, this.w, this.h, this.w, this.h);
     return {
-      x0: Math.max(-margin, wx0),
-      y0: Math.max(-margin, wy0),
-      x1: Math.min(state.width + margin, wx1),
-      y1: Math.min(state.height + margin, wy1),
+      x0: Math.max(state.bounds.x0 - margin, wx0),
+      y0: Math.max(state.bounds.y0 - margin, wy0),
+      x1: Math.min(state.bounds.x1 + margin, wx1),
+      y1: Math.min(state.bounds.y1 + margin, wy1),
     };
   }
 
@@ -377,7 +381,7 @@ export class Renderer {
       dots = { w: img.width, h: img.height, data: img.getContext('2d')!.getImageData(0, 0, img.width, img.height).data };
       if (!changing) this.dotsOf.set(img, dots);
     }
-    const [u0, v0] = coordsAt(this.grid, state.width, state.height, wx, wy);
+    const [u0, v0] = coordsAt(this.grid, wx, wy);
     const out = octx.createImageData(bw, bh);
     if (!warpDots(this.uv, w, dots, u0, v0, lw, lh, box, out.data)) return;
     if (this.objCv.width < bw || this.objCv.height < bh) {
@@ -467,11 +471,12 @@ export class Renderer {
     ctx.fillStyle = COLOR_BG;
     ctx.fillRect(0, 0, w, h);
 
-    // 겹치는 순서 (아래 → 위): 바닥·벽 → 시간 색조 → 배경의 하늘(공간 왜곡대로 변형) → 시간 등고선 → 공간장(격자) → 블랙홀 → 물체
-    this.drawGround(state, cam);
-    ctx.drawImage(this.layer, 0, 0);
+    // 겹치는 순서 (아래 → 위): 배경(하늘, 공간 왜곡대로 변형) → 공간장(격자) → 시간장(색조 → 등고선) → 그 밖의 모든 것(벽·균열 → 블랙홀 → 물체 → 값·UI).
+    // 두 장은 배경 바로 위, 다른 모든 요소의 아래에 있다. 바닥은 그리지 않는다(열린 공간): 장과 하늘이 그대로 보인다.
     this.updateCoords(state, cam);
-    this.drawSky(state, cam);
+    this.drawSky();
+    this.drawGrid(cam, view.paused);
+    this.drawTimeTint(state, cam);
 
     const heroLogT = timeLog2At(state, state.hero.x, state.hero.y);
     // 등고선은 맵 안에서만 그린다 (허공 위에 선이 떠 있지 않게)
@@ -489,16 +494,20 @@ export class Renderer {
     if (view.paused) this.strokeContours(cam, tCont, tColor, TIME_LINE_PAUSED, null, () => 0);
     else this.strokeContours(cam, tCont, tColor, TIME_LINE, [3, 4], (lv) => -this.animT * 14 * Math.pow(2, lv));
 
-    // 공간장: 고유 거리의 격자 (선은 이것 하나). 밀도 등고선은 긋지 않고, 정지 중 값을 적을 자리를 찾는 데만 계산한다.
-    this.drawGrid(state, cam, view.paused);
+    // 밀도 등고선은 긋지 않고, 정지 중 값을 적을 자리를 찾는 데만 계산한다 (공간장의 선은 격자 하나).
     const sLevels: number[] = [];
     // 밀도 2배까지는 0.25(log2) 간격, 그 위(블랙홀)는 0.5 간격
     for (let k = -4; k <= 8; k++) if (k !== 0 && (k <= 4 || k % 2 === 0)) sLevels.push(k * 0.25 - Math.sign(k) * LEVEL_INSET);
     const sCont = view.paused && hasRegion && hasSpaceField(state) ? contours((x, y) => spaceLog2At(state, x, y), region, cell, sLevels) : new Map<number, Segment[]>();
 
+    // 시간의 흐름을 보여 주는 입자도 시간장의 일부다: 벽과 물체 아래에 그린다
+    this.drawParticles(state, cam);
+
+    // 여기부터는 장보다 위: 벽·균열, 블랙홀, 물체
+    this.drawGround(state, cam);
+    ctx.drawImage(this.layer, 0, 0);
     this.drawHoles(state, cam);
 
-    this.drawParticles(state, cam);
     this.drawSwitches(state, cam);
     this.drawDoors(state, cam);
     this.drawFruits(state, cam);
@@ -521,6 +530,7 @@ export class Renderer {
     const intro = 1 - (performance.now() - this.introAt) / (INTRO_FADE * 1000);
     if (intro > 0) this.rect(0, 0, w, h, COLOR_BG, Math.ceil(intro * intro * 5) / 5);
     this.drawOffscreenFruits(state, cam);
+    this.drawOffscreenHero(state, cam);
     this.drawHud(state, view);
     if (view.flash) this.drawFlash(view.flash);
   }
@@ -548,7 +558,10 @@ export class Renderer {
     ctx.globalAlpha = 1;
   }
 
-  /** 바닥·벽을 그리고 그 위에만 시간 색조를 입힌다 (허공은 배경 그대로). */
+  /**
+   * 벽과 균열(허공 타일)을 그린다. 바닥은 그리지 않는다: 걸을 수 있는 곳은 열린 공간이고, 그 아래의 하늘과 장이 그대로 보인다.
+   * 균열은 걸을 수 없는 곳이라 눈에 보여야 하므로, 어두운 틈으로 칠하고 걸을 수 있는 곳과 맞닿은 가장자리에 밝은 줄을 긋는다.
+   */
   private drawGround(state: State, cam: Camera) {
     const { lctx, w, h, art } = this;
     if (this.layer.width !== w || this.layer.height !== h) {
@@ -562,16 +575,25 @@ export class Renderer {
     lctx.clearRect(0, 0, w, h);
     const r = this.visible(cam, state, 0);
     if (r.x1 <= r.x0 || r.y1 <= r.y0) return;
-    const i0 = Math.max(0, Math.floor(r.x0)), i1 = Math.min(state.width - 1, Math.floor(r.x1));
-    const j0 = Math.max(0, Math.floor(r.y0)), j1 = Math.min(state.height - 1, Math.floor(r.y1));
+    // 맵 밖도 그린다: 가장자리의 벽·균열은 맵 밖으로 이어진다 (tileChar). 보이지 않는 경계 너머는 그리지 않는다
+    const i0 = Math.floor(r.x0), i1 = Math.min(state.bounds.x1 - 1, Math.floor(r.x1));
+    const j0 = Math.floor(r.y0), j1 = Math.min(state.bounds.y1 - 1, Math.floor(r.y1));
 
-    // 바닥 타일: 타일 경계를 정수 픽셀로 맞춰 틈이 생기지 않게 한다. 타일 가장자리의 어두운 줄이 월드에 고정된 격자다.
+    // 균열: 타일 경계를 정수 픽셀로 맞춘다. 가장자리 줄의 굵기는 도트 하나(배율에 따라 1픽셀 이상)
+    const edge = Math.max(1, Math.round(cam.scale / TILE_PX));
     for (let j = j0; j <= j1; j++) {
       const y0 = this.sy(cam, j), y1 = this.sy(cam, j + 1);
       for (let i = i0; i <= i1; i++) {
-        if (isVoid(tileChar(state, i, j))) continue;
+        if (!isVoid(tileChar(state, i, j))) continue;
         const x0 = this.sx(cam, i), x1 = this.sx(cam, i + 1);
-        lctx.drawImage(art.floor[(i * 7 + j * 13) & 3], x0, y0, x1 - x0, y1 - y0);
+        lctx.fillStyle = COLOR_RIFT;
+        lctx.fillRect(x0, y0, x1 - x0, y1 - y0);
+        lctx.fillStyle = COLOR_RIFT_EDGE;
+        const open = (di: number, dj: number) => !isVoid(tileChar(state, i + di, j + dj));
+        if (open(-1, 0)) lctx.fillRect(x0, y0, edge, y1 - y0);
+        if (open(1, 0)) lctx.fillRect(x1 - edge, y0, edge, y1 - y0);
+        if (open(0, -1)) lctx.fillRect(x0, y0, x1 - x0, edge);
+        if (open(0, 1)) lctx.fillRect(x0, y1 - edge, x1 - x0, edge);
       }
     }
 
@@ -584,8 +606,14 @@ export class Renderer {
         lctx.drawImage(art.wall, (s.x0 - i) * TILE_PX, (s.y0 - j) * TILE_PX, (s.x1 - s.x0) * TILE_PX, (s.y1 - s.y0) * TILE_PX, x0, y0, x1 - x0, y1 - y0);
       }
     }
+  }
 
-    // 시간 색조: 화면 블록마다 T(그 위치) / T(주인공) 을 샘플하고, 농도를 몇 단계로 줄여 디더링한다
+  /**
+   * 시간장의 색조: 화면 블록마다 T(그 위치) / T(주인공) 을 샘플하고, 농도를 몇 단계로 줄여 디더링한다.
+   * 하늘과 격자 바로 위, 다른 모든 요소(벽, 물체)의 아래에 칠한다.
+   */
+  private drawTimeTint(state: State, cam: Camera) {
+    const { ctx, w, h } = this;
     if (state.timeSrc.length === 0 && !state.level.holes?.length) return;
     if (this.tint.width !== w || this.tint.height !== h) {
       this.tint.width = w;
@@ -596,10 +624,8 @@ export class Renderer {
     const heroLogT = timeLog2At(state, state.hero.x, state.hero.y);
     for (let by = 0; by < h; by += TINT_BLOCK) {
       const wy = (by + TINT_BLOCK / 2 - h / 2) / cam.scale + cam.cy;
-      if (wy < 0 || wy >= state.height) continue;
       for (let bx = 0; bx < w; bx += TINT_BLOCK) {
         const wx = (bx + TINT_BLOCK / 2 - w / 2) / cam.scale + cam.cx;
-        if (wx < 0 || wx >= state.width) continue;
         const l = timeLog2At(state, wx, wy) - heroLogT;
         const a = tintAlpha(l) * TIME_SOFT;
         if (a < 0.5 / TINT_LEVELS / 16) continue;
@@ -616,17 +642,15 @@ export class Renderer {
       }
     }
     this.tctx.putImageData(img, 0, 0);
-    lctx.globalCompositeOperation = 'source-atop';
-    lctx.drawImage(this.tint, 0, 0);
-    lctx.globalCompositeOperation = 'source-over';
+    ctx.drawImage(this.tint, 0, 0);
   }
 
   /**
    * 공간장: 고유 거리의 격자 (grid.ts). 화면 픽셀마다 그 자리의 격자 좌표 (U, V) = (주인공의 좌표 + 주인공을 지나는 세로선·가로선에서의 고유 거리)를 읽어,
    * 이웃 픽셀과 칸 번호가 달라지는 곳(격자선이 지나는 곳)에 한 픽셀을 찍는다. 이웃한 선 사이의 고유 거리는 어디서나 1 이라
-   * 밀도가 높은 곳에서는 선이 촘촘해지고 휜다. 평탄한 레벨에서는 타일 경계와 겹치는 정사각 격자다. 바닥 위에만 그린다.
+   * 밀도가 높은 곳에서는 선이 촘촘해지고 휜다. 평탄한 레벨에서는 타일 경계와 겹치는 정사각 격자다. 화면 전체에 깔고, 벽과 물체는 그 위에 그려진다.
    */
-  private drawGrid(state: State, cam: Camera, paused: boolean) {
+  private drawGrid(cam: Camera, paused: boolean) {
     const { ctx, sctx, w, h, uv } = this;
     if (this.spaceCv.width !== w || this.spaceCv.height !== h) {
       this.spaceCv.width = w;
@@ -638,22 +662,12 @@ export class Renderer {
     const alpha = Math.round(255 * (paused ? GRID_ALPHA_PAUSED : GRID_ALPHA) * Math.min(1, cam.scale / 14));
     let any = false;
     for (let y = 0; y < h; y++) {
-      const wy = (y + 0.5 - h / 2) / cam.scale + cam.cy;
-      if (wy < 0 || wy >= state.height) continue;
-      const tj = Math.floor(wy);
       for (let x = 0; x < w; x++) {
         const p = (y * w + x) * 2;
         const cu = gridCell(uv[p]), cv = gridCell(uv[p + 1]);
         // 왼쪽·위쪽 픽셀과 칸 번호가 다르면 그 사이로 격자선이 지난다
         const line = (x > 0 && (gridCell(uv[p - 2]) !== cu || gridCell(uv[p - 1]) !== cv)) || (y > 0 && (gridCell(uv[p - 2 * w]) !== cu || gridCell(uv[p - 2 * w + 1]) !== cv));
         if (!line) continue;
-        const wx = (x + 0.5 - w / 2) / cam.scale + cam.cx;
-        if (wx < 0 || wx >= state.width) continue;
-        // 바닥 위에만 긋는다 (허공과 벽은 비워 둔다)
-        const ti = Math.floor(wx), ch = tileChar(state, ti, tj);
-        if (isVoid(ch)) continue;
-        const solid = tileSolid(ch, ti, tj);
-        if (solid && wx >= solid.x0 && wx < solid.x1 && wy >= solid.y0 && wy < solid.y1) continue;
         const k = (y * w + x) * 4;
         data[k] = GRID_COLOR[0];
         data[k + 1] = GRID_COLOR[1];
@@ -675,15 +689,15 @@ export class Renderer {
     const { w, h } = this;
     this.grid = this.solver.get(state);
     if (this.uv.length !== w * h * 2) this.uv = new Float32Array(w * h * 2);
-    screenCoords(this.grid, state.width, state.height, cam, w, h, this.uv);
+    screenCoords(this.grid, cam, w, h, this.uv);
   }
 
   /**
    * 배경의 하늘 (sky.ts): 별, 성운, 은하, 행성. 화면 픽셀마다 그 자리의 격자 좌표 (U, V) 에 있는 하늘 텍셀을 그대로 가져온다(최근접).
    * 격자와 같은 좌표라, 하늘 그림은 격자 칸과 똑같이 눌리고 휜다: 밀도가 높은 곳에서는 1 / S 로 작아 보이고 평탄한 곳에서는 그림 그대로다.
-   * 하늘은 월드에 붙어 있고(별만 하늘 좌표 안에서 천천히 돈다), 허공에서는 그대로, 바닥 위에서는 옅게 비쳐 보인다. 벽에는 그리지 않는다.
+   * 하늘은 맨 아래의 배경이다: 화면 전체에 그리고, 격자·시간장·벽·물체가 모두 그 위에 온다. 별은 하늘 좌표에 고정된 자리에서 가끔 나타났다 사라진다.
    */
-  private drawSky(state: State, cam: Camera) {
+  private drawSky() {
     const { ctx, skyCtx, w, h, uv, sky, starField } = this;
     if (this.skyCv.width !== w || this.skyCv.height !== h) {
       this.skyCv.width = w;
@@ -692,48 +706,27 @@ export class Renderer {
     const img = skyCtx.createImageData(w, h);
     const data = img.data;
     const t = this.animT;
-    const ang = -STAR_SPIN * t, cos = Math.cos(ang), sin = Math.sin(ang);
-    const [pu, pv] = STAR_PIVOT;
-    for (let y = 0; y < h; y++) {
-      const wy = (y + 0.5 - h / 2) / cam.scale + cam.cy;
-      const tj = Math.floor(wy);
-      for (let x = 0; x < w; x++) {
-        const p = (y * w + x) * 2;
-        const u = uv[p], v = uv[p + 1];
-        let r: number, g: number, b: number, a: number;
-        const si = ((Math.floor(v * SKY_TEXELS) & (SKY_SIZE - 1)) * SKY_SIZE + (Math.floor(u * SKY_TEXELS) & (SKY_SIZE - 1))) * 4;
-        if (sky[si + 3] > 0) {
-          r = sky[si];
-          g = sky[si + 1];
-          b = sky[si + 2];
-          a = sky[si + 3];
-        } else {
-          // 별: 하늘 좌표 안에서 천천히 돈 자리의 별 그림을 읽는다
-          const du = u - pu, dv = v - pv;
-          const sx = Math.floor((pu + du * cos - dv * sin) * SKY_TEXELS) & (STAR_SIZE - 1), sy = Math.floor((pv + du * sin + dv * cos) * SKY_TEXELS) & (STAR_SIZE - 1);
-          const k = (sy * STAR_SIZE + sx) * 2;
-          if (starField[k] === 0) continue;
-          r = STAR_COLOR[0];
-          g = STAR_COLOR[1];
-          b = STAR_COLOR[2];
-          a = starAlphaAt(starField[k], starField[k + 1], t);
-        }
-        // 허공(맵 밖 포함)에서는 그대로, 바닥 위에서는 옅게, 벽에는 그리지 않는다
-        const wx = (x + 0.5 - w / 2) / cam.scale + cam.cx;
-        if (wx >= 0 && wx < state.width && wy >= 0 && wy < state.height) {
-          const ti = Math.floor(wx), ch = tileChar(state, ti, tj);
-          if (!isVoid(ch)) {
-            const solid = tileSolid(ch, ti, tj);
-            if (solid && wx >= solid.x0 && wx < solid.x1 && wy >= solid.y0 && wy < solid.y1) continue;
-            a *= SKY_ON_FLOOR;
-          }
-        }
-        const k = (y * w + x) * 4;
-        data[k] = r;
-        data[k + 1] = g;
-        data[k + 2] = b;
-        data[k + 3] = a;
+    const n = w * h;
+    for (let q = 0, p = 0, k = 0; q < n; q++, p += 2, k += 4) {
+      const u = uv[p], v = uv[p + 1];
+      const tu = Math.floor(u * SKY_TEXELS), tv = Math.floor(v * SKY_TEXELS);
+      const si = ((tv & (SKY_SIZE - 1)) * SKY_SIZE + (tu & (SKY_SIZE - 1))) * 4;
+      if (sky[si + 3] > 0) {
+        data[k] = sky[si];
+        data[k + 1] = sky[si + 1];
+        data[k + 2] = sky[si + 2];
+        data[k + 3] = sky[si + 3];
+        continue;
       }
+      // 별: 하늘 좌표에 고정된 자리에서 가끔 나타났다가 사라진다
+      const sk = ((tv & (STAR_SIZE - 1)) * STAR_SIZE + (tu & (STAR_SIZE - 1))) * 2;
+      if (starField[sk] === 0) continue;
+      const a = starAlphaAt(starField[sk], starField[sk + 1], t);
+      if (a === 0) continue;
+      data[k] = STAR_COLOR[0];
+      data[k + 1] = STAR_COLOR[1];
+      data[k + 2] = STAR_COLOR[2];
+      data[k + 3] = a;
     }
     skyCtx.putImageData(img, 0, 0);
     ctx.drawImage(this.skyCv, 0, 0);
@@ -926,33 +919,57 @@ export class Renderer {
    * 긴 맵에서는 사과가 보이지 않아, 어디로 가야 하는지와 얼마나 빨리 썩는지를 알 수 없기 때문이다.
    */
   private drawOffscreenFruits(state: State, cam: Camera) {
-    const { ctx, w, h } = this;
-    const m = 12;
+    const { w, h } = this;
     for (const f of state.fruits) {
       if (f.stage === 'eaten') continue;
       const [sx, sy] = toScreen(cam, w, h, f.x, f.y);
-      const r = FRUIT_RADIUS * cam.scale;
-      if (sx > -r && sx < w + r && sy > -r && sy < h + r) continue;
-      const x = Math.round(Math.max(m, Math.min(w - m, sx))), y = Math.round(Math.max(m + 12, Math.min(h - m, sy)));
+      const mark = edgeMark(sx, sy, FRUIT_RADIUS * cam.scale, w, h);
+      if (!mark) continue;
+      const { x, y } = mark;
       const seed = f.stage === 'seed';
       const frac = seed ? 1 - f.growLeft / f.G : f.stage === 'rotten' ? 0 : f.fresh / f.R;
-      this.disc(x, y, 8, '#04060e', 0.8);
-      this.ring(x, y, 7, 1, '#ffffff', 0.2);
-      if (frac > 0) this.ring(x, y, 7, frac, seed ? '#9be870' : Renderer.freshColor(frac));
+      this.edgeBadge(mark, frac, seed ? '#9be870' : Renderer.freshColor(frac));
       if (seed) this.rect(x - 1, y - 2, 3, 4, '#b08a55');
       else {
         this.rect(x - 2, y - 2, 5, 5, frac > 0.3 ? '#e83434' : '#8e5a30');
         this.rect(x, y - 4, 1, 2, '#6ec85a');
       }
-      // 방향 화살촉 (8방향)
-      const ang = Math.round(Math.atan2(sy - y, sx - x) / (Math.PI / 4));
-      const ux = Math.round(Math.cos((ang * Math.PI) / 4)), uy = Math.round(Math.sin((ang * Math.PI) / 4));
-      ctx.fillStyle = COLOR_TEXT;
-      ctx.fillRect(x + ux * 11, y + uy * 11, 1, 1);
-      ctx.fillRect(x + ux * 10 - uy, y + uy * 10 + ux, 1, 1);
-      ctx.fillRect(x + ux * 10 + uy, y + uy * 10 - ux, 1, 1);
-      ctx.fillRect(x + ux * 10, y + uy * 10, 1, 1);
     }
+  }
+
+  /**
+   * 주인공이 화면 밖으로 나가면, 화면 밖 사과와 같은 표시로 나간 방향을 화면 가장자리에 알려 준다.
+   * 고리는 남은 몸(분해 게이지)을 보여 준다. 주인공은 무대 밖 조금 떨어진 보이지 않는 경계까지만 나갈 수 있다.
+   */
+  private drawOffscreenHero(state: State, cam: Camera) {
+    if (this.scattered) return;
+    const { w, h } = this;
+    const hero = state.hero;
+    const [sx, sy] = toScreen(cam, w, h, hero.x, hero.y);
+    const mark = edgeMark(sx, sy, (heroSizeAt(state, hero.x, hero.y) / 2) * cam.scale, w, h);
+    if (!mark) return;
+    const { x, y } = mark;
+    this.edgeBadge(mark, hero.body, hero.body < BODY_WARN ? '#ff5a6e' : COLOR_HERO_MARK);
+    // 작은 슬라임: 초록 몸에 눈 둘
+    this.rect(x - 2, y - 2, 5, 5, COLOR_HERO_MARK);
+    this.rect(x - 1, y - 3, 3, 1, COLOR_HERO_MARK);
+    this.rect(x - 1, y - 1, 1, 2, '#16241a');
+    this.rect(x + 1, y - 1, 1, 2, '#16241a');
+  }
+
+  /** 화면 가장자리 표시의 공통 부분: 어두운 원판, 옅은 고리, 남은 양(frac)만큼의 색 고리, 방향 화살촉 */
+  private edgeBadge(mark: EdgeMark, frac: number, color: string) {
+    const { ctx } = this;
+    const { x, y, ux, uy } = mark;
+    this.disc(x, y, 8, '#04060e', 0.8);
+    this.ring(x, y, 7, 1, '#ffffff', 0.2);
+    if (frac > 0) this.ring(x, y, 7, frac, color);
+    // 방향 화살촉 (8방향)
+    ctx.fillStyle = COLOR_TEXT;
+    ctx.fillRect(x + ux * 11, y + uy * 11, 1, 1);
+    ctx.fillRect(x + ux * 10 - uy, y + uy * 10 + ux, 1, 1);
+    ctx.fillRect(x + ux * 10 + uy, y + uy * 10 - ux, 1, 1);
+    ctx.fillRect(x + ux * 10, y + uy * 10, 1, 1);
   }
 
   private drawBoxes(state: State, cam: Camera) {

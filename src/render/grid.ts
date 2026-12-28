@@ -12,7 +12,8 @@
 import { inverse, metricAt } from '../sim/metric';
 import type { State } from '../sim/types';
 
-type Space = Pick<State, 'spaceSrc' | 'level' | 'width' | 'height'>;
+/** 격자를 푸는 범위는 주인공이 갈 수 있는 범위 전체(state.bounds: 맵과 그 바깥의 열린 공간)다 */
+type Space = Pick<State, 'spaceSrc' | 'level' | 'bounds'>;
 
 /** 거리 함수를 푸는 격자의 간격 (타일) */
 export const GRID_STEP = 0.125;
@@ -20,10 +21,13 @@ export const GRID_STEP = 0.125;
 export const GRID_SPACING = 1;
 
 export interface DistanceField {
-  /** 노드 수 (가로, 세로). 노드 (i, j) 는 좌표 (i × step, j × step) */
+  /** 노드 수 (가로, 세로). 노드 (i, j) 는 좌표 (x0 + i × step, y0 + j × step) */
   nx: number;
   ny: number;
   step: number;
+  /** 첫 노드의 좌표 (범위의 왼쪽 위) */
+  x0: number;
+  y0: number;
   data: Float64Array;
 }
 
@@ -32,19 +36,22 @@ export interface Slowness {
   nx: number;
   ny: number;
   step: number;
+  x0: number;
+  y0: number;
   fx: Float64Array;
   fy: Float64Array;
 }
 
 export function slowness(state: Space, step = GRID_STEP): Slowness {
-  const nx = Math.round(state.width / step) + 1, ny = Math.round(state.height / step) + 1;
+  const { x0, y0 } = state.bounds;
+  const nx = Math.round((state.bounds.x1 - x0) / step) + 1, ny = Math.round((state.bounds.y1 - y0) / step) + 1;
   const fx = new Float64Array(nx * ny), fy = new Float64Array(nx * ny);
   for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
-    const inv = inverse(metricAt(state, i * step, j * step));
+    const inv = inverse(metricAt(state, x0 + i * step, y0 + j * step));
     fx[j * nx + i] = 1 / Math.sqrt(inv.xx);
     fy[j * nx + i] = 1 / Math.sqrt(inv.yy);
   }
-  return { nx, ny, step, fx, fy };
+  return { nx, ny, step, x0, y0, fx, fy };
 }
 
 /** 훑기를 멈추는 기준 (한 바퀴 동안 가장 크게 바뀐 값, 고유 거리)과 바퀴 수의 상한 */
@@ -85,7 +92,8 @@ export function solveDistance(sl: Slowness, axis: 'x' | 'y', origin = 0, out?: F
   u.fill(Infinity);
   // 기준선을 사이에 둔 두 줄의 노드는 기준선까지의 거리를 바로 안다 (좌표 거리 × 그 사이의 평균 느림). 이 두 줄은 고정한다.
   const along = axis === 'x' ? nx : ny;
-  const o = Math.max(0, Math.min((along - 1) * step, origin));
+  const a0 = axis === 'x' ? sl.x0 : sl.y0; // 범위가 시작하는 좌표
+  const o = Math.max(0, Math.min((along - 1) * step, origin - a0)); // 범위의 시작에서 잰 기준선의 자리
   const c0 = Math.max(0, Math.min(along - 2, Math.floor(o / step))), c1 = c0 + 1;
   const t0 = o / step - c0; // 기준선이 두 줄 사이에서 놓인 자리 (0~1)
   const fixedCol = axis === 'x';
@@ -157,9 +165,9 @@ export function solveDistance(sl: Slowness, axis: 'x' | 'y', origin = 0, out?: F
   const data = out && out.length === n ? out : new Float64Array(n);
   for (let j = 0; j < ny; j++) {
     const base = (j + 1) * W + 1, neg = !fixedCol && j <= c0;
-    for (let i = 0, k = j * nx; i < nx; i++, k++) data[k] = neg || (fixedCol && i <= c0) ? o - u[base + i] : o + u[base + i];
+    for (let i = 0, k = j * nx; i < nx; i++, k++) data[k] = neg || (fixedCol && i <= c0) ? a0 + o - u[base + i] : a0 + o + u[base + i];
   }
-  return { nx, ny, step, data };
+  return { nx, ny, step, x0: sl.x0, y0: sl.y0, data };
 }
 
 /** 기준선(axis 'x': x = origin, 'y': y = origin)에서 잰 격자 좌표 (origin = 0 이면 맵의 왼쪽 끝·위쪽 끝에서의 고유 거리) */
@@ -167,9 +175,9 @@ export function distanceField(state: Space, axis: 'x' | 'y', step = GRID_STEP, o
   return solveDistance(slowness(state, step), axis, origin);
 }
 
-/** 거리 함수의 (x, y) 에서의 값 (노드 사이는 쌍선형 보간, 맵 밖은 가장자리 값) */
+/** 거리 함수의 (x, y) 에서의 값 (노드 사이는 쌍선형 보간, 범위 밖은 가장자리 값) */
 export function sampleField(f: DistanceField, x: number, y: number): number {
-  const gx = Math.max(0, Math.min(f.nx - 1, x / f.step)), gy = Math.max(0, Math.min(f.ny - 1, y / f.step));
+  const gx = Math.max(0, Math.min(f.nx - 1, (x - f.x0) / f.step)), gy = Math.max(0, Math.min(f.ny - 1, (y - f.y0) / f.step));
   const i = Math.min(f.nx - 2, Math.floor(gx)), j = Math.min(f.ny - 2, Math.floor(gy));
   const tx = gx - i, ty = gy - j;
   const k = j * f.nx + i;
@@ -198,22 +206,24 @@ export function gridCoords(g: SpaceGrid, x: number, y: number): [number, number]
 }
 
 /**
- * 맵 밖까지 이어 붙인 격자 좌표: 맵 안은 gridCoords 와 같고, 맵 밖은 가장자리 값에서 좌표 거리만큼 더 나아간다(맵 밖은 평탄하게 잇는다).
- * 배경의 하늘이 화면 전체에서 이 좌표로 그려진다.
+ * 화면 어디에서나 쓸 수 있는 격자 좌표: 푼 범위(주인공이 갈 수 있는 범위) 안은 gridCoords 와 같고,
+ * 그 밖은 가장자리 값에서 좌표 거리만큼 더 나아간다(평탄하게 잇는다). 배경의 하늘이 화면 전체에서 이 좌표로 그려진다.
  */
-export function coordsAt(g: SpaceGrid, mapW: number, mapH: number, x: number, y: number): [number, number] {
-  if (!g.u || !g.v) return [x, y];
-  const cx = Math.max(0, Math.min(mapW, x)), cy = Math.max(0, Math.min(mapH, y));
-  return [sampleField(g.u, cx, cy) + (x - cx), sampleField(g.v, cx, cy) + (y - cy)];
+export function coordsAt(g: SpaceGrid, x: number, y: number): [number, number] {
+  const f = g.u;
+  if (!f || !g.v) return [x, y];
+  const cx = Math.max(f.x0, Math.min(f.x0 + (f.nx - 1) * f.step, x)), cy = Math.max(f.y0, Math.min(f.y0 + (f.ny - 1) * f.step, y));
+  return [sampleField(f, cx, cy) + (x - cx), sampleField(g.v, cx, cy) + (y - cy)];
 }
 
 /**
  * 화면의 모든 픽셀의 격자 좌표를 한꺼번에 구한다 (픽셀 중심의 월드 좌표에서 coordsAt). out[2k] = U, out[2k + 1] = V, k = y × w + x.
- * 격자선과 배경의 하늘이 이 한 벌의 값을 함께 쓴다: 같은 변환이다.
+ * 격자선과 배경의 하늘, 물체가 이 한 벌의 값을 함께 쓴다: 같은 변환이다.
  */
-export function screenCoords(g: SpaceGrid, mapW: number, mapH: number, cam: { cx: number; cy: number; scale: number }, w: number, h: number, out: Float32Array): void {
+export function screenCoords(g: SpaceGrid, cam: { cx: number; cy: number; scale: number }, w: number, h: number, out: Float32Array): void {
   const u = g.u, v = g.v;
   let k = 0;
+  const x0 = u ? u.x0 : 0, y0 = u ? u.y0 : 0, x1 = u ? x0 + (u.nx - 1) * u.step : 0, y1 = u ? y0 + (u.ny - 1) * u.step : 0;
   for (let py = 0; py < h; py++) {
     const wy = (py + 0.5 - h / 2) / cam.scale + cam.cy;
     if (!u || !v) {
@@ -223,13 +233,13 @@ export function screenCoords(g: SpaceGrid, mapW: number, mapH: number, cam: { cx
       }
       continue;
     }
-    const cy = wy < 0 ? 0 : wy > mapH ? mapH : wy;
-    const gy = Math.min(u.ny - 1, cy / u.step), j = Math.min(u.ny - 2, Math.floor(gy)), ty = gy - j;
+    const cy = wy < y0 ? y0 : wy > y1 ? y1 : wy;
+    const gy = Math.min(u.ny - 1, (cy - y0) / u.step), j = Math.min(u.ny - 2, Math.floor(gy)), ty = gy - j;
     const row = j * u.nx;
     for (let px = 0; px < w; px++) {
       const wx = (px + 0.5 - w / 2) / cam.scale + cam.cx;
-      const cx = wx < 0 ? 0 : wx > mapW ? mapW : wx;
-      const gx = Math.min(u.nx - 1, cx / u.step), i = Math.min(u.nx - 2, Math.floor(gx)), tx = gx - i;
+      const cx = wx < x0 ? x0 : wx > x1 ? x1 : wx;
+      const gx = Math.min(u.nx - 1, (cx - x0) / u.step), i = Math.min(u.nx - 2, Math.floor(gx)), tx = gx - i;
       const a = row + i, b = a + u.nx;
       const w00 = (1 - tx) * (1 - ty), w10 = tx * (1 - ty), w01 = (1 - tx) * ty, w11 = tx * ty;
       out[k++] = u.data[a] * w00 + u.data[a + 1] * w10 + u.data[b] * w01 + u.data[b + 1] * w11 + (wx - cx);
@@ -240,6 +250,17 @@ export function screenCoords(g: SpaceGrid, mapW: number, mapH: number, cam: { cx
 
 /** 주인공 기준의 격자를 푸는 간격 (타일): 예전의 고정 격자와 같은 간격이라 정확도도 같다 */
 export const HERO_GRID_STEP = GRID_STEP;
+/** 한 번에 푸는 칸 수의 상한. 풀이 범위(보이지 않는 경계 안쪽 전체)가 이보다 크면 간격을 두 배로 넓힌다 */
+export const HERO_GRID_CELLS = 70000;
+/**
+ * 이 범위를 푸는 간격. 맵이 큰 레벨은 화면에 작게 나오므로(맵 전체가 보이는 카메라) 간격이 넓어도 화면에서는 같은 촘촘함이다.
+ * 지금은 레벨 12 만 0.25 타일이고 나머지는 0.125 타일이다.
+ */
+export function heroGridStep(b: { x0: number; y0: number; x1: number; y1: number }): number {
+  let step = HERO_GRID_STEP;
+  while (((b.x1 - b.x0) * (b.y1 - b.y0)) / (step * step) > HERO_GRID_CELLS) step *= 2;
+  return step;
+}
 
 /** 주인공 기준의 격자: 주인공의 지금 위치가 기준점이다 (끝까지 푼 것) */
 export const heroGrid = (state: Space & Pick<State, 'hero'>, step = HERO_GRID_STEP): SpaceGrid => spaceGrid(state, step, state.hero.x, state.hero.y);
@@ -262,7 +283,11 @@ export class HeroGridSolver {
   private bufU = new Float64Array(0);
   private bufV = new Float64Array(0);
   private grid: SpaceGrid = { u: null, v: null };
-  constructor(readonly step = HERO_GRID_STEP) {}
+  /** 지금 쓰는 간격 (타일). 생성할 때 정하지 않으면 풀이 범위의 크기에 맞춘다 (heroGridStep) */
+  step: number;
+  constructor(private readonly fixedStep?: number) {
+    this.step = fixedStep ?? HERO_GRID_STEP;
+  }
 
   get(state: Space & Pick<State, 'hero'>): SpaceGrid {
     if (spaceIsFlat(state)) {
@@ -270,8 +295,9 @@ export class HeroGridSolver {
       this.grid = { u: null, v: null };
       return this.grid;
     }
-    const fk = `${gridKey(state)}:${state.width}x${state.height}`;
+    const fk = `${gridKey(state)}:${state.bounds.x0},${state.bounds.y0},${state.bounds.x1},${state.bounds.y1}`;
     if (fk !== this.fieldKey || !this.sl) {
+      this.step = this.fixedStep ?? heroGridStep(state.bounds);
       this.sl = slowness(state, this.step);
       this.fieldKey = fk;
       this.at = '';

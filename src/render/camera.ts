@@ -1,7 +1,9 @@
 // 카메라: 주인공의 화면상 크기가 일정하도록 배율 = 기준배율 × S(주인공 위치).
-// 위치는 주인공을 따라가되 맵 가장자리에서 멈춘다 (화면 절반이 빈 우주가 되지 않게).
+// 기본(stageCamera)은 맵 전체가 보이는 고정 카메라. 일부러 거대하게 만든 레벨(followCamera)만
+// 주인공을 따라가되 맵 가장자리에서 멈춘다 (화면 절반이 빈 우주가 되지 않게).
 // 확대·축소는 주인공의 화면 위치를 고정점으로 한다.
 import { lengthScale, metricAt } from '../sim/metric';
+import { followsHero, stageOf } from '../sim/stage';
 import type { State } from '../sim/types';
 
 export interface Camera {
@@ -44,6 +46,24 @@ export function followCamera(state: State, w: number, h: number): Camera {
     scale: base * S,
   };
 }
+
+/**
+ * 맵 전체가 보이는 카메라 (기본). 주인공 자리의 밀도가 1 일 때 무대(맵 전체와 둘레 여백, stage.ts)가 화면에 꼭 맞게 들어온다.
+ * 주인공을 따라가지 않는다: 주인공이 무대 밖으로 걸어 나가면 화면 밖으로 나간다(가장자리에 방향 표시).
+ * 밀도가 변하면 followCamera 와 똑같이, 주인공의 화면 위치를 고정점으로 해서 S 배로 확대·축소된다
+ * (주인공의 화면상 크기와 위치는 그대로, 세상이 커지거나 작아진다).
+ */
+export function stageCamera(state: State, w: number, h: number): Camera {
+  const st = stageOf(state.width, state.height);
+  const base = Math.min(w / (st.x1 - st.x0), h / (st.y1 - st.y0));
+  const { x, y } = state.hero;
+  const S = lengthScale(metricAt(state, x, y));
+  const cx0 = (st.x0 + st.x1) / 2, cy0 = (st.y0 + st.y1) / 2;
+  return { cx: x + (cx0 - x) / S, cy: y + (cy0 - y) / S, scale: base * S };
+}
+
+/** 이 레벨의 카메라: 기본은 맵 전체가 보이는 카메라, 일부러 거대하게 만든 레벨(camera: 'follow')만 주인공을 따라간다 */
+export const levelCamera = (state: State, w: number, h: number): Camera => (followsHero(state.level) ? followCamera(state, w, h) : stageCamera(state, w, h));
 
 export const toScreen = (c: Camera, w: number, h: number, x: number, y: number): [number, number] => [
   (x - c.cx) * c.scale + w / 2,

@@ -269,8 +269,8 @@ describe('레벨 6·7의 크기 판정', () => {
   it('레벨 7: 상자를 밀지 않으면 두 번째 균열을 건널 수 없다', () => {
     const lv = LEVELS.find((l) => l.id === 7)!;
     const s = createState(lv);
-    run(s, 80, { dx: 1, dy: -1 }); // 상자를 피해 위쪽으로
-    run(s, 200, RIGHT);
+    run(s, 50, { dx: 1, dy: -1 }); // 상자를 피해 위쪽으로 (밀도가 낮은 영역 안에서: 더 벗어나면 작아져 첫 균열도 못 건넌다)
+    run(s, 230, RIGHT);
     expect(s.hero.x).toBeGreaterThan(15);
     expect(s.hero.x).toBeLessThan(18.5);
     expect(s.switches[0].on).toBe(false);

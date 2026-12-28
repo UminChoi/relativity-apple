@@ -37,8 +37,8 @@ interface Drawn {
 function draw(s: State, grid: ReturnType<typeof spaceGrid>, dots: Dots, wx: number, wy: number, lw: number, lh: number, scale: number): Drawn {
   const cam = { cx: wx, cy: wy, scale };
   const uv = new Float32Array(W * H * 2);
-  screenCoords(grid, s.width, s.height, cam, W, H, uv);
-  const [u0, v0] = coordsAt(grid, s.width, s.height, wx, wy);
+  screenCoords(grid, cam, W, H, uv);
+  const [u0, v0] = coordsAt(grid, wx, wy);
   const box = warpBox(W / 2, H / 2, lw, lh, scale, W, H);
   const out = new Uint8ClampedArray((box.x1 - box.x0) * (box.y1 - box.y0) * 4);
   const count = warpDots(uv, W, dots, u0, v0, lw, lh, box, out);
@@ -178,9 +178,9 @@ describe('휘어진 공간: 격자와 같은 변환으로 눌린다', () => {
     const g = heroGrid(s);
     const cam = { cx: hole.pos[0] - 3, cy: hole.pos[1], scale: 50 };
     const uv = new Float32Array(W * H * 2);
-    screenCoords(g, s.width, s.height, cam, W, H, uv);
+    screenCoords(g, cam, W, H, uv);
     // 격자 칸 (n ≤ U < n + 1, m ≤ V < m + 1) 의 중심에 고유 크기 1 인 그림을 놓는다
-    const [uc, vc] = coordsAt(g, s.width, s.height, cam.cx, cam.cy);
+    const [uc, vc] = coordsAt(g, cam.cx, cam.cy);
     const n = Math.floor(uc), m = Math.floor(vc);
     const box = { x0: 0, y0: 0, x1: W, y1: H };
     const out = new Uint8ClampedArray(W * H * 4);

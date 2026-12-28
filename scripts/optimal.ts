@@ -22,13 +22,15 @@ export interface Route {
  * allowed 로 지날 수 있는 곳을 제한해 "틀린 판단" 안에서의 최선을 구한다.
  */
 export function bestRoute(s: State, from: [number, number], to: [number, number], clockT: number, allowed: (x: number, y: number) => boolean = () => true, reach = 0.68): Route {
-  const nx = Math.round(s.width / GRID), ny = Math.round(s.height / GRID);
+  // 맵 밖(보이지 않는 경계까지)도 걸을 수 있으므로 그 범위 전체에서 찾는다
+  const ox = s.bounds.x0, oy = s.bounds.y0;
+  const nx = Math.round((s.bounds.x1 - ox) / GRID), ny = Math.round((s.bounds.y1 - oy) / GRID);
   const id = (i: number, j: number) => j * (nx + 1) + i;
   const free = new Int8Array((nx + 1) * (ny + 1)).fill(-1);
   const isFree = (i: number, j: number) => {
     if (i < 0 || j < 0 || i > nx || j > ny) return false;
     const k = id(i, j);
-    if (free[k] < 0) free[k] = heroFreeAt(s, i * GRID, j * GRID) && allowed(i * GRID, j * GRID) ? 1 : 0;
+    if (free[k] < 0) free[k] = heroFreeAt(s, ox + i * GRID, oy + j * GRID) && allowed(ox + i * GRID, oy + j * GRID) ? 1 : 0;
     return free[k] === 1;
   };
   // 간선 (dx, dy) 의 고유 길이 √(g_ij dx^i dx^j) 를 걷는 주인공 시간과, 그동안 시계(clockT = 시계 위치의 N)가 가는 시간
@@ -37,7 +39,7 @@ export function bestRoute(s: State, from: [number, number], to: [number, number]
   const dist = new Float64Array((nx + 1) * (ny + 1)).fill(Infinity);
   const htime = new Float64Array((nx + 1) * (ny + 1));
   const prev = new Int32Array((nx + 1) * (ny + 1)).fill(-1);
-  const si = Math.round(from[0] / GRID), sj = Math.round(from[1] / GRID);
+  const si = Math.round((from[0] - ox) / GRID), sj = Math.round((from[1] - oy) / GRID);
   // 이진 힙
   const heap: [number, number][] = [];
   const push = (d: number, k: number) => {
@@ -75,7 +77,7 @@ export function bestRoute(s: State, from: [number, number], to: [number, number]
     const [d, k] = pop();
     if (d > dist[k]) continue;
     const i = k % (nx + 1), j = (k - i) / (nx + 1);
-    const x = i * GRID, y = j * GRID;
+    const x = ox + i * GRID, y = oy + j * GRID;
     if (Math.abs(x - to[0]) < reach && Math.abs(y - to[1]) < reach) {
       goal = k;
       break;
@@ -99,7 +101,7 @@ export function bestRoute(s: State, from: [number, number], to: [number, number]
   }
   if (goal < 0) return { cost: Infinity, heroTime: Infinity, path: [] };
   const path: [number, number][] = [];
-  for (let k = goal; k >= 0; k = prev[k]) path.push([(k % (nx + 1)) * GRID, Math.floor(k / (nx + 1)) * GRID]);
+  for (let k = goal; k >= 0; k = prev[k]) path.push([ox + (k % (nx + 1)) * GRID, oy + Math.floor(k / (nx + 1)) * GRID]);
   return { cost: dist[goal], heroTime: htime[goal], path: path.reverse() };
 }
 

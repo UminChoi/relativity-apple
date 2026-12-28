@@ -67,8 +67,11 @@ export interface Level {
   name: string;
   /**
    * ASCII 타일맵.
-   * '#' 벽, '.' 바닥, ' ' 허공,
-   * 'L' 'R' 'T' 'B' : 각각 왼쪽/오른쪽/위/아래 절반만 벽이고 나머지 절반은 바닥 (좁은 틈용)
+   * '#' 벽, '.' 바닥(열린 공간: 그리지 않는다), ' ' 허공(균열: 걸을 수 없다),
+   * 'L' 'R' 'T' 'B' : 각각 왼쪽/오른쪽/위/아래 절반만 벽이고 나머지 절반은 바닥 (좁은 틈용),
+   * 'W' : 벽. 맵의 가장자리에 있으면 맵 밖으로도 끝없이(보이지 않는 경계까지) 이어진다.
+   * 맵 밖은 열린 공간이다(걸을 수 있다). 단, 가장자리 타일이 'W' 나 ' ' 이면 그 벽·균열이 맵 밖으로 이어진다.
+   * 맵의 크기는 "화면에 다 보여야 하는 범위"를 정한다 (stage.ts).
    */
   map: string[];
   time: SourceDef[];
@@ -79,6 +82,8 @@ export interface Level {
   hunger?: HungerDef;
   /** 대시를 쓸 수 있는 레벨인가 (기본: 못 씀) */
   dash?: boolean;
+  /** 카메라: 기본은 맵 전체가 보이는 고정 카메라. 'follow' 는 주인공을 따라가는 카메라 (일부러 거대하게 만든 레벨) */
+  camera?: 'follow';
   entities: EntityDef[];
 }
 
@@ -172,6 +177,8 @@ export interface State {
   width: number;
   height: number;
   tiles: string[];
+  /** 주인공과 상자가 있을 수 있는 범위 (맵보다 넓다). 그 밖은 보이지 않는 벽 (stage.ts) */
+  bounds: { x0: number; y0: number; x1: number; y1: number };
   timeSrc: SourceState[];
   spaceSrc: SourceState[];
   hero: Hero;

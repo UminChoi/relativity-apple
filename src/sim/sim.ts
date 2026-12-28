@@ -1,5 +1,6 @@
 // 시뮬레이션 본체: createState(level), step(state, input).
 // DOM·시계에 의존하지 않는다. 같은 입력열은 항상 같은 결과를 낸다.
+import { boundsOf, followsHero } from './stage';
 import { CORNER_NUDGE, DASH_BOOST, DASH_COST, DASH_TIME, DT, EPS, HERO_SPEED, HOLE_U_MAX, HUNGER_RESTORE, HUNGER_TIME, MIN_FALLOFF, SWITCH_BLEND_TIME } from './constants';
 import { makeSourceStates, smoothstep } from './field';
 import { coordTimeStep, coordVelocity, heroStep, metricAt, properTimeAt } from './metric';
@@ -36,6 +37,7 @@ export function createState(level: Level): State {
     width,
     height: tiles.length,
     tiles,
+    bounds: boundsOf(width, tiles.length, followsHero(level)),
     timeSrc: makeSourceStates(level.time),
     spaceSrc: makeSourceStates(level.space),
     hero: { x: 1.5, y: 1.5, dirX: 1, dirY: 0, moving: false, body: Math.max(0, Math.min(1, level.hunger?.start ?? 1)), dash: 0, dashX: 1, dashY: 0 },

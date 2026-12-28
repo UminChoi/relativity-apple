@@ -14,12 +14,18 @@ export const SKY_SIZE = 1024;
 export const SKY_CELL = 64;
 /** 칸에 요소가 있을 확률 */
 const OBJECT_CHANCE = 0.3;
-/** 별 그림의 크기 (텍셀)와 별의 수: 화면(21×12타일)에 40개 안팎 */
+/**
+ * 별 그림의 크기 (텍셀)와 별의 수. 별은 하늘 좌표에 고정된 자리에서 가끔 나타났다가 사라진다:
+ * 별마다 주기(STAR_PERIOD_MIN ~ MAX 초)가 다르고, 주기의 STAR_LIFE 만큼만 보인다(서서히 밝아졌다가 어두워진다).
+ * 그림 전체(25.6 × 25.6타일)에 STAR_COUNT 개라, 화면(21×12타일)에는 한 번에 대여섯 개쯤만 떠 있다.
+ */
 export const STAR_SIZE = 512;
-export const STAR_COUNT = 170;
-/** 별들이 하늘 좌표에서 도는 각속도 (rad/초)와 중심 (고유 거리 좌표). 한 바퀴에 5분쯤 */
-export const STAR_SPIN = 0.02;
-export const STAR_PIVOT: [number, number] = [14, 46];
+export const STAR_COUNT = 48;
+export const STAR_LIFE = 0.3;
+export const STAR_PERIOD_MIN = 10;
+export const STAR_PERIOD_MAX = 25;
+/** 밝아지고 어두워지는 단계 수 (픽셀 아트라 매끄럽게 바꾸지 않고 끊는다) */
+export const STAR_FADE_STEPS = 4;
 
 export type SkyKind = 'galaxy' | 'nebula' | 'ringed' | 'moon';
 export interface SkyObject {
@@ -156,17 +162,25 @@ export function makeStarField(): Uint8Array {
 /** 고유 거리 좌표 → 하늘 그림의 텍셀 번호 (되풀이) */
 export const skyTexel = (coord: number): number => Math.floor(coord * SKY_TEXELS) & (SKY_SIZE - 1);
 
-/** 별은 하늘 좌표에서 STAR_PIVOT 을 중심으로 천천히 돈다: 시각 t 에 (u, v) 자리에 보이는 별 그림의 텍셀 [x, y] */
-export function starTexel(u: number, v: number, t: number): [number, number] {
-  const a = -STAR_SPIN * t, c = Math.cos(a), s = Math.sin(a);
-  const du = u - STAR_PIVOT[0], dv = v - STAR_PIVOT[1];
-  return [Math.floor((STAR_PIVOT[0] + du * c - dv * s) * SKY_TEXELS) & (STAR_SIZE - 1), Math.floor((STAR_PIVOT[1] + du * s + dv * c) * SKY_TEXELS) & (STAR_SIZE - 1)];
+/** (u, v) 자리의 별 그림 텍셀 [x, y]. 별은 하늘 좌표에 고정되어 있다 (움직이지 않는다) */
+export function starTexel(u: number, v: number): [number, number] {
+  return [Math.floor(u * SKY_TEXELS) & (STAR_SIZE - 1), Math.floor(v * SKY_TEXELS) & (STAR_SIZE - 1)];
 }
 
-/** 별의 밝기 (0~255): 단계별 기본 밝기에 세 단계로 끊은 반짝임을 곱한다 */
+/** 별의 주기 (초)와 주기 안에서의 시작 위상 (0~1). 별마다 다르다 (그림에 적힌 위상 0~255 에서 정해진다) */
+export const starPeriod = (phase: number): number => STAR_PERIOD_MIN + ((phase & 15) / 15) * (STAR_PERIOD_MAX - STAR_PERIOD_MIN);
+export const starOffset = (phase: number): number => ((phase * 97) & 255) / 256;
+
+/**
+ * 시각 t 에서의 별의 밝기 (0~255). 주기의 STAR_LIFE 동안만 보인다: 0 에서 서서히 밝아졌다가 다시 0 으로 (STAR_FADE_STEPS 단계로 끊음).
+ * 나머지 시간에는 0 (보이지 않음).
+ */
 export function starAlphaAt(level: number, phase: number, t: number): number {
   if (level <= 0) return 0;
+  const c = t / starPeriod(phase) + starOffset(phase);
+  const cyc = c - Math.floor(c);
+  if (cyc >= STAR_LIFE) return 0;
   const base = level >= 3 ? 255 : level === 2 ? 190 : 120;
-  const tw = Math.sin(t * (0.7 + (phase & 7) * 0.22) + (phase / 256) * Math.PI * 2);
-  return Math.round(base * (tw > 0.4 ? 1 : tw > -0.4 ? 0.8 : 0.55));
+  const glow = Math.sin((Math.PI * cyc) / STAR_LIFE);
+  return Math.round((base * Math.ceil(glow * STAR_FADE_STEPS - 1e-9)) / STAR_FADE_STEPS);
 }

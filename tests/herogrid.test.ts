@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { LEVELS } from '../src/levels/levels';
 import { SOLUTIONS } from '../src/levels/solutions';
 import { decodeInputs } from '../src/levels/replay';
-import { coordsAt, GRID_STEP, gridCell, HERO_GRID_STEP, heroGrid, HeroGridSolver, sampleField, screenCoords, spaceGrid, type DistanceField } from '../src/render/grid';
+import { coordsAt, GRID_STEP, gridCell, HERO_GRID_CELLS, HERO_GRID_STEP, heroGrid, heroGridStep, HeroGridSolver, sampleField, screenCoords, spaceGrid, type DistanceField } from '../src/render/grid';
 import { spaceAt } from '../src/sim/field';
 import { metricAt, norm, properLength } from '../src/sim/metric';
 import { createState, step } from '../src/sim/sim';
@@ -67,7 +67,7 @@ function crossing(s: State, u: DistanceField, v: DistanceField, n: number, m: nu
   const pad = Math.round(0.5 / u.step);
   for (let j = pad; j < u.ny - pad; j++) for (let i = pad; i < u.nx - pad; i++) {
     const d = Math.abs(u.data[j * u.nx + i] - n) + Math.abs(v.data[j * u.nx + i] - m);
-    if (d < best) [best, x, y] = [d, i * u.step, j * u.step];
+    if (d < best) [best, x, y] = [d, u.x0 + i * u.step, u.y0 + j * u.step];
   }
   if (best > 0.6) return null;
   for (let k = 0; k < 20; k++) {
@@ -200,7 +200,7 @@ describe('기준점은 주인공', () => {
       for (let k = 0; k < 40; k++) step(s, { dx: 1, dy: 0 });
       const g = solver.get(s);
       expect(g.u).toBeNull();
-      expect(coordsAt(g, s.width, s.height, 3.25, 2.75)).toEqual([3.25, 2.75]);
+      expect(coordsAt(g, 3.25, 2.75)).toEqual([3.25, 2.75]);
     }
     expect(solver.solves).toBe(0);
   });
@@ -306,7 +306,7 @@ describe('주인공 기준 격자의 간격이 실제 계량과 일치한다', (
       }
       const kNew = each.reduce((a, b) => a + b, 0) / each.length;
       report.push(`L${id} 꺾이는 칸의 비율: 예전 ${(kOld * 100).toFixed(2)}%, 주인공 기준 평균 ${(kNew * 100).toFixed(2)}% (자리별 ${each.map((v) => (v * 100).toFixed(2)).join(', ')}) / 주인공에서 가장 가까운 꺾임까지: 예전 ${nearOld.map((v) => v.toFixed(1)).join(', ')} → 주인공 기준 ${nearNew.map((v) => v.toFixed(1)).join(', ')}`);
-      expect(kNew).toBeLessThan(0.01);
+      expect(kNew).toBeLessThan(0.02); // 열린 맵: 빽빽한 곳을 맵 밖으로 돌아가는 경로가 생겨 꺾임이 조금 늘었다 (가장 큰 레벨 14 에서 1.5%)
       for (const d of nearNew) expect(d).toBeGreaterThan(2.5); // 주인공 둘레 2.5타일 안에는 꺾이는 선이 없다
     }
     if (REPORT) console.log(report.join('\n'));
@@ -363,8 +363,33 @@ describe('필요할 때만 다시 푼다', () => {
     const sparse = span();
     expect(solver.solves).toBe(2);
     expect(solver.fieldBuilds).toBe(2);
-    expect(dense).toBeGreaterThan(17); // 9타일 × 2
+    expect(dense).toBeGreaterThan(15); // 9타일 × 2 에 조금 못 미친다: 맵 밖(열린 곳)의 덜 빽빽한 곳으로 돌아가는 길이 더 짧다
     expect(sparse).toBeLessThan(5); // 9타일 × ½
+  });
+
+  it('풀이 범위(보이지 않는 경계 안쪽)가 큰 레벨은 간격을 넓혀 푼다: 칸 수가 상한을 넘지 않고, 결과는 촘촘하게 푼 것과 거의 같다', () => {
+    const steps: Record<number, number> = {};
+    for (const id of CURVED) {
+      const s = level(id), b = s.bounds;
+      const solver = new HeroGridSolver();
+      const g = solver.get(s);
+      steps[id] = solver.step;
+      expect(solver.step).toBe(heroGridStep(b));
+      expect(g.u!.step).toBe(solver.step);
+      expect(((b.x1 - b.x0) * (b.y1 - b.y0)) / solver.step ** 2).toBeLessThanOrEqual(HERO_GRID_CELLS);
+    }
+    expect(steps[15]).toBe(HERO_GRID_STEP); // 주인공을 따라가는(크게 보이는) 블랙홀 레벨은 촘촘한 그대로
+    expect(steps[12]).toBe(HERO_GRID_STEP * 2); // 맵이 넓어 화면에 작게 나오는 레벨
+    const s = level(12);
+    const solver = new HeroGridSolver();
+    solver.get(s);
+    const g = solver.get(s), ref = heroGrid(s); // 두 번째 호출: 끝까지 푼 것
+    let worst = 0;
+    for (let y = 0.5; y < s.height; y += 0.5) for (let x = 0.5; x < s.width; x += 0.5) {
+      worst = Math.max(worst, Math.abs(sampleField(g.u!, x, y) - sampleField(ref.u!, x, y)), Math.abs(sampleField(g.v!, x, y) - sampleField(ref.v!, x, y)));
+    }
+    expect(worst).toBeLessThan(0.15); // 격자선 간격(1)의 15% 안쪽: 화면에서 두 픽셀 남짓
+    expect(new HeroGridSolver(HERO_GRID_STEP).get(s).u!.step).toBe(HERO_GRID_STEP); // 간격을 정해 주면 그대로 쓴다
   });
 
   it('장이 바뀌는 도중에도 스텝마다 따라간다 (원천 세기가 조금만 달라져도 다시 푼다)', () => {
@@ -397,14 +422,14 @@ describe('하늘과 렌더러', () => {
     const w = 48, h = 27, cam = { cx: a.width / 2, cy: a.height / 2, scale: 1.4 };
     const uvA = new Float32Array(w * h * 2), uvB = new Float32Array(w * h * 2);
     const ga = heroGrid(a);
-    screenCoords(ga, a.width, a.height, cam, w, h, uvA);
-    screenCoords(heroGrid(b), b.width, b.height, cam, w, h, uvB);
+    screenCoords(ga, cam, w, h, uvA);
+    screenCoords(heroGrid(b), cam, w, h, uvB);
     let diff = 0;
     for (let k = 0; k < uvA.length; k++) if (Math.abs(uvA[k] - uvB[k]) > 0.05) diff++;
     expect(diff / uvA.length).toBeGreaterThan(0.2);
     const px = 20, py = 13;
     const wx = (px + 0.5 - w / 2) / cam.scale + cam.cx, wy = (py + 0.5 - h / 2) / cam.scale + cam.cy;
-    const [u, v] = coordsAt(ga, a.width, a.height, wx, wy);
+    const [u, v] = coordsAt(ga, wx, wy);
     expect(uvA[(py * w + px) * 2]).toBeCloseTo(u, 3);
     expect(uvA[(py * w + px) * 2 + 1]).toBeCloseTo(v, 3);
   });

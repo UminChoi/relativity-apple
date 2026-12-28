@@ -26,10 +26,24 @@ const overlapArea = (a: Rect, b: Rect): number => {
   return w > 0 && h > 0 ? w * h : 0;
 };
 
+/**
+ * (i, j) 타일의 글자. 'W'(맵 밖으로 이어지는 벽)는 '#' 로 돌려준다.
+ * 맵 밖은 열린 공간('.')이다. 단, 가장 가까운 가장자리 타일이 'W' 나 ' '(균열)이면 그것이 맵 밖으로 이어진다:
+ * 길을 막는 벽과 균열을 맵 바깥으로 돌아서 지나갈 수 없게.
+ */
 export function tileChar(state: Pick<State, 'tiles' | 'width' | 'height'>, i: number, j: number): string {
-  if (j < 0 || j >= state.height || i < 0 || i >= state.width) return ' ';
-  return state.tiles[j][i] ?? ' ';
+  if (j < 0 || j >= state.height || i < 0 || i >= state.width) {
+    if (state.width <= 0 || state.height <= 0) return ' ';
+    const e = state.tiles[Math.max(0, Math.min(state.height - 1, j))][Math.max(0, Math.min(state.width - 1, i))];
+    return e === 'W' ? '#' : e === ' ' ? ' ' : '.';
+  }
+  const c = state.tiles[j][i] ?? ' ';
+  return c === 'W' ? '#' : c;
 }
+
+/** 사각형이 보이지 않는 경계(주인공·상자가 있을 수 있는 범위)를 벗어나는가 */
+export const outOfBounds = (state: Pick<State, 'bounds'>, r: Rect): boolean =>
+  r.x0 < state.bounds.x0 - EPS || r.y0 < state.bounds.y0 - EPS || r.x1 > state.bounds.x1 + EPS || r.y1 > state.bounds.y1 + EPS;
 
 /** 타일의 벽 부분 사각형 (없으면 null) */
 export function tileSolid(c: string, i: number, j: number): Rect | null {
@@ -52,6 +66,8 @@ export function tileSolid(c: string, i: number, j: number): Rect | null {
 export const isVoid = (c: string) => c === ' ';
 
 export function hitsWalls(state: State, r: Rect): boolean {
+  // 보이지 않는 경계벽: 무대 밖 일정 거리 너머로는 나갈 수 없다
+  if (outOfBounds(state, r)) return true;
   const i0 = Math.floor(r.x0 + EPS), i1 = Math.floor(r.x1 - EPS);
   const j0 = Math.floor(r.y0 + EPS), j1 = Math.floor(r.y1 - EPS);
   for (let j = j0; j <= j1; j++) {
