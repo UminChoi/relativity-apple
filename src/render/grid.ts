@@ -1,12 +1,13 @@
-// 공간 계량의 시각화: 고유 거리의 격자.
-// 격자선은 "기준선에서 고유 거리로 n 만큼 떨어진 점들"(등거리선)이다:
-//   세로선:  U(x, y) = n,   U = 맵의 왼쪽 끝(x = 0)에서 (x, y) 까지의 가장 짧은 고유 거리
-//   가로선:  V(x, y) = m,   V = 맵의 위쪽 끝(y = 0)에서 (x, y) 까지의 가장 짧은 고유 거리
+// 공간 계량의 시각화: 고유 거리의 격자. 기준점은 주인공이다.
+// 격자선은 "기준선에서 고유 거리로 n 만큼 떨어진 점들"(등거리선)이다. 기준선은 주인공의 지금 위치 (hx, hy) 를 지나는 세로선·가로선:
+//   세로선:  U(x, y) = n,   U = hx + (세로선 x = hx 에서 (x, y) 까지의 가장 짧은 고유 거리, 오른쪽 +, 왼쪽 −)
+//   가로선:  V(x, y) = m,   V = hy + (가로선 y = hy 에서 (x, y) 까지의 가장 짧은 고유 거리, 아래쪽 +, 위쪽 −)
 // 고유 거리는 metric.ts 의 계량 g_ij 로 잰 길이 ∫ √(g_ij dx^i dx^j) 이고, 거리 함수는 아이코날 방정식
 //   g^ij ∂_i U ∂_j U = 1      (등방 계량 g_ij = S² δ_ij 에서는 |∇U| = S)
 // 을 만족한다. 그래서 이웃한 두 격자선 사이의 고유 거리는 어디서나 1 이고, 좌표(화면)로는 간격이 1 / S 가 된다:
 // 밀도가 높은 곳에서는 칸이 촘촘해지고, 평탄한 곳(S = 1)에서는 U = x, V = y 라 타일 경계와 겹치는 정사각 격자다.
-// 값을 키우거나 꾸미는 계수는 없다. 격자는 장(월드)에만 달려 있어 카메라나 주인공과 함께 움직이지 않는다.
+// 주인공이 선 자리에서는 격자 좌표가 월드 좌표와 같고(U = hx, V = hy), 주인공에게서 멀어질수록 그 사이의 계량이 쌓여 어긋난다.
+// 주인공이 움직이거나 장이 바뀌면 다시 푼다 (HeroGridSolver). 값을 키우거나 꾸미는 계수는 없다.
 // DOM 에 의존하지 않는다 (테스트 가능).
 import { inverse, metricAt } from '../sim/metric';
 import type { State } from '../sim/types';
@@ -26,54 +27,144 @@ export interface DistanceField {
   data: Float64Array;
 }
 
-/**
- * 기준선(axis 'x': x = 0, 'y': y = 0)에서의 고유 거리 함수를 맵 전체에서 푼다.
- * 빠른 훑기(fast sweeping): 네 방향으로 번갈아 훑으며 각 노드를 이웃에서 오는 가장 이른 값으로 갱신한다(1차 풍상 차분).
- */
-export function distanceField(state: Space, axis: 'x' | 'y', step = GRID_STEP): DistanceField {
+/** 노드마다의 "느림": 좌표 길이 1 의 고유 길이 f = 1 / √(g^ii) (등방 계량에서는 두 축이 같고 S 다). 장이 바뀔 때만 다시 구한다. */
+export interface Slowness {
+  nx: number;
+  ny: number;
+  step: number;
+  fx: Float64Array;
+  fy: Float64Array;
+}
+
+export function slowness(state: Space, step = GRID_STEP): Slowness {
   const nx = Math.round(state.width / step) + 1, ny = Math.round(state.height / step) + 1;
-  // 노드에서의 "느림" f = 1 / √(g^ii) : 좌표 길이 1 의 고유 길이 (등방 계량에서는 두 축이 같고 S 다)
   const fx = new Float64Array(nx * ny), fy = new Float64Array(nx * ny);
   for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
     const inv = inverse(metricAt(state, i * step, j * step));
     fx[j * nx + i] = 1 / Math.sqrt(inv.xx);
     fy[j * nx + i] = 1 / Math.sqrt(inv.yy);
   }
-  const u = new Float64Array(nx * ny).fill(Infinity);
-  if (axis === 'x') for (let j = 0; j < ny; j++) u[j * nx] = 0;
-  else for (let i = 0; i < nx; i++) u[i] = 0;
-  const update = (i: number, j: number): number => {
-    const k = j * nx + i;
-    const a = Math.min(i > 0 ? u[k - 1] : Infinity, i < nx - 1 ? u[k + 1] : Infinity);
-    const b = Math.min(j > 0 ? u[k - nx] : Infinity, j < ny - 1 ? u[k + nx] : Infinity);
-    const ha = fx[k] * step, hb = fy[k] * step;
-    // 한쪽 이웃만으로 오는 값
-    let t = Math.min(a + ha, b + hb);
-    // 두 이웃에서 함께 오는 값: ((t − a) / ha)² + ((t − b) / hb)² = 1
-    if (Number.isFinite(a) && Number.isFinite(b)) {
-      const A = 1 / (ha * ha) + 1 / (hb * hb), B = -2 * (a / (ha * ha) + b / (hb * hb)), C = (a * a) / (ha * ha) + (b * b) / (hb * hb) - 1;
-      const D = B * B - 4 * A * C;
-      if (D >= 0) {
-        const r = (-B + Math.sqrt(D)) / (2 * A);
-        if (r >= Math.max(a, b)) t = Math.min(t, r);
+  return { nx, ny, step, fx, fy };
+}
+
+/** 훑기를 멈추는 기준 (한 바퀴 동안 가장 크게 바뀐 값, 고유 거리)과 바퀴 수의 상한 */
+const SWEEP_TOL = 1e-5;
+const SWEEP_ROUNDS = 40;
+/** 프레임마다 풀 때의 바퀴 수 (한 바퀴 = 네 방향). 수렴 확인 없이 이만큼만 훑는다 */
+export const QUICK_ROUNDS = 2;
+
+/** 풀이에 쓰는 작업 배열 (가장자리에 무한대 띠를 두른 것). 크기가 같으면 다시 쓴다 */
+let work = new Float64Array(0), workHx = new Float64Array(0), workHy = new Float64Array(0);
+let workOf: Slowness | null = null;
+
+/**
+ * 기준선(axis 'x': x = origin 인 세로선, 'y': y = origin 인 가로선)을 지나는 좌표 origin 에서 시작해,
+ * 기준선에서의 부호 있는 고유 거리(기준선의 오른쪽·아래쪽이 +)를 더한 값 origin + d 를 맵 전체에서 푼다.
+ * 평탄하면 그대로 좌표(x 또는 y)가 되고, 기준선 위에서는 언제나 좌표와 같다.
+ * 빠른 훑기(fast sweeping): 네 방향으로 번갈아 훑으며 각 노드를 이웃에서 오는 가장 이른 값으로 갱신한다(1차 풍상 차분).
+ * out 을 주면 그 배열에 쓴다(프레임마다 새로 잡지 않게).
+ * rounds 를 주면 수렴을 확인하지 않고 그만큼만 훑는다(프레임마다 풀 때). 0 이면 더 바뀌지 않을 때까지 훑는다.
+ */
+export function solveDistance(sl: Slowness, axis: 'x' | 'y', origin = 0, out?: Float64Array, rounds = 0): DistanceField {
+  const { nx, ny, step, fx, fy } = sl;
+  const n = nx * ny, W = nx + 2, size = W * (ny + 2);
+  // 작업 배열: 가장자리 밖의 이웃을 무한대로 두어 안쪽 계산에서 가장자리를 따로 가리지 않는다
+  if (work.length !== size) work = new Float64Array(size);
+  if (workOf !== sl) {
+    if (workHx.length !== size) {
+      workHx = new Float64Array(size);
+      workHy = new Float64Array(size);
+    }
+    for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+      workHx[(j + 1) * W + i + 1] = fx[j * nx + i] * step;
+      workHy[(j + 1) * W + i + 1] = fy[j * nx + i] * step;
+    }
+    workOf = sl;
+  }
+  const u = work, hx = workHx, hy = workHy;
+  u.fill(Infinity);
+  // 기준선을 사이에 둔 두 줄의 노드는 기준선까지의 거리를 바로 안다 (좌표 거리 × 그 사이의 평균 느림). 이 두 줄은 고정한다.
+  const along = axis === 'x' ? nx : ny;
+  const o = Math.max(0, Math.min((along - 1) * step, origin));
+  const c0 = Math.max(0, Math.min(along - 2, Math.floor(o / step))), c1 = c0 + 1;
+  const t0 = o / step - c0; // 기준선이 두 줄 사이에서 놓인 자리 (0~1)
+  const fixedCol = axis === 'x';
+  if (fixedCol) {
+    for (let j = 0; j < ny; j++) {
+      const k = j * nx + c0, q = (j + 1) * W + c0 + 1;
+      const mid = fx[k] * (1 - t0) + fx[k + 1] * t0; // 기준선 위의 느림
+      u[q] = t0 * step * (fx[k] + mid) / 2;
+      u[q + 1] = (1 - t0) * step * (fx[k + 1] + mid) / 2;
+    }
+  } else {
+    for (let i = 0; i < nx; i++) {
+      const k = c0 * nx + i, q = (c0 + 1) * W + i + 1;
+      const mid = fy[k] * (1 - t0) + fy[k + nx] * t0;
+      u[q] = t0 * step * (fy[k] + mid) / 2;
+      u[q + W] = (1 - t0) * step * (fy[k + nx] + mid) / 2;
+    }
+  }
+  const limit = rounds > 0 ? rounds : SWEEP_ROUNDS;
+  for (let round = 0; round < limit; round++) {
+    let change = 0;
+    // 네 방향: (줄 ↓, 칸 →) (줄 ↓, 칸 ←) (줄 ↑, 칸 ←) (줄 ↑, 칸 →)
+    for (let dir = 0; dir < 4; dir++) {
+      const jUp = dir < 2, iUp = dir === 0 || dir === 3;
+      for (let jj = 0; jj < ny; jj++) {
+        const j = jUp ? jj : ny - 1 - jj;
+        if (!fixedCol && (j === c0 || j === c1)) continue;
+        const base = (j + 1) * W + 1;
+        for (let ii = 0; ii < nx; ii++) {
+          const i = iUp ? ii : nx - 1 - ii;
+          if (fixedCol && (i === c0 || i === c1)) continue;
+          const k = base + i;
+          const l = u[k - 1], r = u[k + 1], up = u[k - W], dn = u[k + W];
+          const a = l < r ? l : r, b = up < dn ? up : dn;
+          const ha = hx[k], hb = hy[k];
+          let t: number;
+          if (ha === hb) {
+            // 등방(두 축의 느림이 같다): 두 이웃에서 함께 오는 값 (t − a)² + (t − b)² = h² 은 두 값의 차가 h 보다 작을 때만 있다
+            const d = a - b;
+            if (d >= ha) t = b + ha;
+            else if (d <= -ha) t = a + ha;
+            else t = (a + b + Math.sqrt(2 * ha * ha - d * d)) * 0.5;
+          } else {
+            // 한쪽 이웃만으로 오는 값
+            t = a + ha < b + hb ? a + ha : b + hb;
+            // 두 이웃에서 함께 오는 값: ((t − a) / ha)² + ((t − b) / hb)² = 1
+            if (a !== Infinity && b !== Infinity) {
+              const ia = 1 / (ha * ha), ib = 1 / (hb * hb);
+              const A = ia + ib, B = -2 * (a * ia + b * ib), C = a * a * ia + b * b * ib - 1;
+              const D = B * B - 4 * A * C;
+              if (D >= 0) {
+                const q = (-B + Math.sqrt(D)) / (2 * A);
+                if (q >= a && q >= b && q < t) t = q;
+              }
+            }
+          }
+          const was = u[k];
+          if (t < was) {
+            u[k] = t;
+            const d = was === Infinity ? Infinity : was - t;
+            if (d > change) change = d;
+          }
+        }
       }
     }
-    if (t < u[k]) {
-      const d = u[k] - t;
-      u[k] = t;
-      return d;
-    }
-    return 0;
-  };
-  for (let round = 0; round < 40; round++) {
-    let change = 0;
-    for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) change = Math.max(change, update(i, j));
-    for (let j = 0; j < ny; j++) for (let i = nx - 1; i >= 0; i--) change = Math.max(change, update(i, j));
-    for (let j = ny - 1; j >= 0; j--) for (let i = nx - 1; i >= 0; i--) change = Math.max(change, update(i, j));
-    for (let j = ny - 1; j >= 0; j--) for (let i = 0; i < nx; i++) change = Math.max(change, update(i, j));
-    if (change < 1e-7) break;
+    if (change < SWEEP_TOL) break;
   }
-  return { nx, ny, step, data: u };
+  // 부호(기준선의 왼쪽·위쪽은 −)를 붙이고 기준선의 좌표를 더해 옮겨 적는다
+  const data = out && out.length === n ? out : new Float64Array(n);
+  for (let j = 0; j < ny; j++) {
+    const base = (j + 1) * W + 1, neg = !fixedCol && j <= c0;
+    for (let i = 0, k = j * nx; i < nx; i++, k++) data[k] = neg || (fixedCol && i <= c0) ? o - u[base + i] : o + u[base + i];
+  }
+  return { nx, ny, step, data };
+}
+
+/** 기준선(axis 'x': x = origin, 'y': y = origin)에서 잰 격자 좌표 (origin = 0 이면 맵의 왼쪽 끝·위쪽 끝에서의 고유 거리) */
+export function distanceField(state: Space, axis: 'x' | 'y', step = GRID_STEP, origin = 0): DistanceField {
+  return solveDistance(slowness(state, step), axis, origin);
 }
 
 /** 거리 함수의 (x, y) 에서의 값 (노드 사이는 쌍선형 보간, 맵 밖은 가장자리 값) */
@@ -94,13 +185,14 @@ export interface SpaceGrid {
   v: DistanceField | null;
 }
 
-/** 지금 장의 격자 (두 거리 함수) */
-export function spaceGrid(state: Space, step = GRID_STEP): SpaceGrid {
+/** 지금 장의 격자 (두 거리 함수). 기준점 (ox, oy) 를 지나는 세로선·가로선에서 잰다. */
+export function spaceGrid(state: Space, step = GRID_STEP, ox = 0, oy = 0): SpaceGrid {
   if (spaceIsFlat(state)) return { u: null, v: null };
-  return { u: distanceField(state, 'x', step), v: distanceField(state, 'y', step) };
+  const sl = slowness(state, step);
+  return { u: solveDistance(sl, 'x', ox), v: solveDistance(sl, 'y', oy) };
 }
 
-/** (x, y) 의 격자 좌표 [U, V]: 왼쪽 끝·위쪽 끝에서의 고유 거리 */
+/** (x, y) 의 격자 좌표 [U, V]: 기준점의 좌표 + 기준점을 지나는 세로선·가로선에서의 고유 거리 */
 export function gridCoords(g: SpaceGrid, x: number, y: number): [number, number] {
   return [g.u ? sampleField(g.u, x, y) : x, g.v ? sampleField(g.v, x, y) : y];
 }
@@ -143,6 +235,67 @@ export function screenCoords(g: SpaceGrid, mapW: number, mapH: number, cam: { cx
       out[k++] = u.data[a] * w00 + u.data[a + 1] * w10 + u.data[b] * w01 + u.data[b + 1] * w11 + (wx - cx);
       out[k++] = v.data[a] * w00 + v.data[a + 1] * w10 + v.data[b] * w01 + v.data[b + 1] * w11 + (wy - cy);
     }
+  }
+}
+
+/** 주인공 기준의 격자를 푸는 간격 (타일): 예전의 고정 격자와 같은 간격이라 정확도도 같다 */
+export const HERO_GRID_STEP = GRID_STEP;
+
+/** 주인공 기준의 격자: 주인공의 지금 위치가 기준점이다 (끝까지 푼 것) */
+export const heroGrid = (state: Space & Pick<State, 'hero'>, step = HERO_GRID_STEP): SpaceGrid => spaceGrid(state, step, state.hero.x, state.hero.y);
+
+/**
+ * 주인공 기준의 격자를 필요할 때만 다시 푼다.
+ *  - 장이 바뀌면(스위치로 원천 세기가 바뀌는 동안 포함) 느림부터 다시 구한다.
+ *  - 주인공이 움직이면 거리 함수만 다시 푼다 (느림은 그대로). 이때는 QUICK_ROUNDS 바퀴만 훑는다 — 이 게임의 장에서는 두 바퀴면 끝까지 풀린다.
+ *  - 주인공도 장도 그대로면: 바로 다음 한 번만 수렴을 확인하며 끝까지 풀고(혹시 덜 풀린 곳이 있으면 고친다), 그 뒤로는 아무것도 하지 않는다.
+ */
+export class HeroGridSolver {
+  /** 지금까지 거리 함수를 푼 횟수(주인공이나 장이 바뀌어서), 끝까지 풀어 확인한 횟수, 느림을 구한 횟수 (테스트·성능 확인용) */
+  solves = 0;
+  refines = 0;
+  fieldBuilds = 0;
+  private fieldKey = '';
+  private at = '';
+  private refined = false;
+  private sl: Slowness | null = null;
+  private bufU = new Float64Array(0);
+  private bufV = new Float64Array(0);
+  private grid: SpaceGrid = { u: null, v: null };
+  constructor(readonly step = HERO_GRID_STEP) {}
+
+  get(state: Space & Pick<State, 'hero'>): SpaceGrid {
+    if (spaceIsFlat(state)) {
+      this.fieldKey = this.at = '';
+      this.grid = { u: null, v: null };
+      return this.grid;
+    }
+    const fk = `${gridKey(state)}:${state.width}x${state.height}`;
+    if (fk !== this.fieldKey || !this.sl) {
+      this.sl = slowness(state, this.step);
+      this.fieldKey = fk;
+      this.at = '';
+      this.fieldBuilds++;
+      const n = this.sl.nx * this.sl.ny;
+      if (this.bufU.length !== n) {
+        this.bufU = new Float64Array(n);
+        this.bufV = new Float64Array(n);
+      }
+    }
+    const at = `${state.hero.x},${state.hero.y}`;
+    if (at !== this.at) {
+      this.grid = { u: solveDistance(this.sl, 'x', state.hero.x, this.bufU, QUICK_ROUNDS), v: solveDistance(this.sl, 'y', state.hero.y, this.bufV, QUICK_ROUNDS) };
+      this.at = at;
+      this.refined = false;
+      this.solves++;
+    } else if (!this.refined) {
+      // 주인공이 멈췄다: 한 번만 끝까지 푼다. 같은 배열에 쓰므로 돌려주는 격자는 같은 것이다
+      solveDistance(this.sl, 'x', state.hero.x, this.bufU);
+      solveDistance(this.sl, 'y', state.hero.y, this.bufV);
+      this.refined = true;
+      this.refines++;
+    }
+    return this.grid;
   }
 }
 

@@ -12,7 +12,7 @@ import { doorTimer, fruitTimers, routeInfo, timeRatioAt } from './analysis';
 import { followCamera, toScreen, toWorld, type Camera } from './camera';
 import { chainSegments, contours, type Region, type Segment } from './contours';
 import { makeParticles, refreshRatios, stepParticles, type Particle } from './particles';
-import { gridCell, gridKey, screenCoords, spaceGrid, type SpaceGrid } from './grid';
+import { gridCell, HeroGridSolver, screenCoords, type SpaceGrid } from './grid';
 import { makeSky, makeStarField, SKY_SIZE, SKY_TEXELS, STAR_PIVOT, STAR_SIZE, STAR_SPIN, starAlphaAt } from './sky';
 import { bayer, ditherLevel, pixelArc, pixelLine, TILE_PX } from './pixel';
 import { newSlime, slimePose, stepSlime, type SlimeAnim } from './slime';
@@ -121,9 +121,9 @@ export class Renderer {
   private lctx: CanvasRenderingContext2D;
   private tint: HTMLCanvasElement;
   private tctx: CanvasRenderingContext2D;
-  /** 공간 격자의 거리 함수 (장이 바뀔 때만 다시 푼다) */
+  /** 공간 격자의 거리 함수: 주인공의 지금 위치가 기준점 (주인공이 움직이거나 장이 바뀔 때만 다시 푼다) */
   private grid: SpaceGrid = { u: null, v: null };
-  private gridOf = '';
+  private solver = new HeroGridSolver();
   /** 화면 픽셀마다의 격자 좌표 (U, V). 격자선과 배경의 하늘이 함께 쓴다 */
   private uv = new Float32Array(0);
   /** 배경의 하늘 그림과 별 그림 (sky.ts) */
@@ -593,7 +593,7 @@ export class Renderer {
   }
 
   /**
-   * 공간장: 고유 거리의 격자 (grid.ts). 화면 픽셀마다 그 자리의 격자 좌표 (U, V) = (왼쪽 끝·위쪽 끝에서의 고유 거리)를 읽어,
+   * 공간장: 고유 거리의 격자 (grid.ts). 화면 픽셀마다 그 자리의 격자 좌표 (U, V) = (주인공의 좌표 + 주인공을 지나는 세로선·가로선에서의 고유 거리)를 읽어,
    * 이웃 픽셀과 칸 번호가 달라지는 곳(격자선이 지나는 곳)에 한 픽셀을 찍는다. 이웃한 선 사이의 고유 거리는 어디서나 1 이라
    * 밀도가 높은 곳에서는 선이 촘촘해지고 휜다. 평탄한 레벨에서는 타일 경계와 겹치는 정사각 격자다. 바닥 위에만 그린다.
    */
@@ -638,14 +638,13 @@ export class Renderer {
     ctx.drawImage(this.spaceCv, 0, 0);
   }
 
-  /** 화면 픽셀마다의 격자 좌표 (U, V) 를 구해 둔다. 장이 바뀌었으면 거리 함수부터 다시 푼다. */
+  /**
+   * 화면 픽셀마다의 격자 좌표 (U, V) 를 구해 둔다. 기준점은 주인공의 지금 위치다: 주인공을 지나는 세로선·가로선에서 잰 고유 거리.
+   * 주인공이 움직였거나 장이 바뀌었으면 거리 함수를 다시 풀고, 둘 다 그대로면(정지 중 등) 풀어 둔 것을 그대로 쓴다.
+   */
   private updateCoords(state: State, cam: Camera) {
     const { w, h } = this;
-    const key = gridKey(state);
-    if (key !== this.gridOf) {
-      this.grid = spaceGrid(state);
-      this.gridOf = key;
-    }
+    this.grid = this.solver.get(state);
     if (this.uv.length !== w * h * 2) this.uv = new Float32Array(w * h * 2);
     screenCoords(this.grid, state.width, state.height, cam, w, h, this.uv);
   }

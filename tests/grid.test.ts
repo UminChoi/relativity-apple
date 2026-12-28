@@ -223,8 +223,8 @@ describe('격자의 휘어짐이 실제 S 와 일치한다', () => {
   });
 });
 
-describe('격자는 월드에 붙어 있다', () => {
-  it('주인공이 움직여도 격자는 그대로다 (장에만 달려 있다)', () => {
+describe('기준점을 고정하면 격자는 장에만 달려 있다 (주인공 기준의 격자는 herogrid.test.ts)', () => {
+  it('기준점이 같으면 주인공이 움직여도 풀이는 그대로다 (풀이는 장과 기준점에만 달려 있다)', () => {
     const s = level(15);
     const before = gridKey(s), g0 = spaceGrid(s);
     for (let k = 0; k < 200; k++) step(s, { dx: 1, dy: 0 });
@@ -257,7 +257,7 @@ describe('렌더러', () => {
     expect(src).toMatch(/labelContours\(cam, sCont/); // 정지 중의 밀도 값은 그대로 적는다
   });
 
-  it('격자는 화면이 아니라 월드 좌표로 계산한다: 픽셀의 월드 좌표에서 격자 좌표를 읽고, 주인공 위치는 쓰지 않는다', () => {
+  it('격자는 화면이 아니라 월드 좌표로 계산한다: 픽셀의 월드 좌표에서 격자 좌표를 읽는다 (기준점인 주인공 위치는 풀이기만 안다)', () => {
     // 화면 픽셀마다의 격자 좌표는 카메라로 구한 월드 좌표에서 읽는다 (배경의 하늘과 함께 쓰는 한 벌의 값)
     expect(body).toMatch(/screenCoords\(this\.grid, state\.width, state\.height, cam, w, h, this\.uv\)/);
     expect(body).toMatch(/gridCell\(uv\[p\]\)/);
