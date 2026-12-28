@@ -1,7 +1,8 @@
 // 장(시간장·공간장)의 표현은 평상시에는 옅고, 일시 정지(분석 화면)에서만 강조된다. 형태는 그대로이고 진하기만 바뀐다.
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { EMPHASIS_FADE, GRID_STRENGTH, LINE_STRENGTH, stepEmphasis, strengthAt, TINT_STRENGTH } from '../src/render/emphasis';
+import { layerColor, LAYER_DEFS, SKY_LUMA_MAX } from '../src/render/cosmos';
+import { alphaOver, EMPHASIS_FADE, GRID_STRENGTH, LINE_STRENGTH, luma, OVER_MAX, stepEmphasis, strengthAt, TINT_STRENGTH } from '../src/render/emphasis';
 import { tintAlpha } from '../src/render/tint';
 
 /** 27번 이전의 값: 평상시 / 정지 */
@@ -122,5 +123,35 @@ describe('렌더러에서', () => {
     const labels = draw.slice(draw.lastIndexOf('if (view.paused) {'));
     for (const name of ['this.drawTimers(', 'this.labelContours(', 'this.drawMouseInfo(', 'this.drawPauseFrame(']) expect(labels).toContain(name);
     expect(draw).toMatch(/if \(view\.paused\) this\.drawPatrolPaths\(/);
+  });
+});
+
+describe('배경은 장의 뒤에 있다: 격자선은 천체 위에서도 묻히지 않는다', () => {
+  const line = luma(143, 240, 180), base = luma(6, 8, 18);
+  /** 밝기 under 위에 알파 a 로 그은 선이 바탕보다 얼마나 밝은가 (비율) */
+  const contrast = (a: number, under: number) => (a * (line - under)) / (under + 24);
+
+  it('빈 우주 위에서는 정해진 알파 그대로', () => {
+    for (const a of [GRID_STRENGTH.play, GRID_STRENGTH.paused]) expect(alphaOver(a, line, base, base)).toBe(a);
+  });
+  it('평상시: 하늘에서 가장 밝은 도트 위에서도 빈 우주 위와 같은 비율로 보인다', () => {
+    const a = GRID_STRENGTH.play, want = contrast(a, base);
+    for (let under = base; under <= SKY_LUMA_MAX; under += 4) expect(contrast(alphaOver(a, line, base, under), under)).toBeCloseTo(want, 6);
+    // 예전처럼 같은 알파로 그으면 절반도 안 되게 묻힌다
+    expect(contrast(a, SKY_LUMA_MAX)).toBeLessThan(want / 2);
+  });
+  it('밝은 곳일수록 진해지기만 하고, 상한을 넘지 않는다', () => {
+    for (const a of [GRID_STRENGTH.play, GRID_STRENGTH.paused]) {
+      let prev = 0;
+      for (let under = 0; under <= 255; under += 5) {
+        const v = alphaOver(a, line, base, under);
+        expect(v).toBeGreaterThanOrEqual(prev);
+        expect(v).toBeLessThanOrEqual(OVER_MAX);
+        prev = v;
+      }
+    }
+  });
+  it('하늘의 어떤 도트도 밝기 한도를 넘지 않는다 (항성의 중심, 별 포함)', () => {
+    for (const L of LAYER_DEFS) expect(luma(...layerColor(L, 255, 255, 255))).toBeLessThanOrEqual(SKY_LUMA_MAX + 1);
   });
 });

@@ -24,7 +24,7 @@ import {
 } from './sprites';
 import { makeStars, starAlpha, starPos, type Star } from './stars';
 import { tintAlpha, WARM, COOL } from './tint';
-import { GRID_STRENGTH, LINE_STRENGTH, stepEmphasis, strengthAt, TINT_STRENGTH } from './emphasis';
+import { alphaOver, GRID_STRENGTH, LINE_STRENGTH, luma, stepEmphasis, strengthAt, TINT_STRENGTH } from './emphasis';
 import { hasSpaceField } from './warp';
 
 /** 시간 색조를 계산하는 블록 크기 (화면 픽셀). 블록마다 장을 한 번 샘플한다 (S = 1 에서 타일당 10칸). */
@@ -59,6 +59,9 @@ const GHOST_LIFE = 0.22;
 /** 몸이 이 아래로 줄면 테두리와 게이지가 깜빡인다 */
 const BODY_WARN = 0.25;
 const COLOR_BG = '#060812';
+/** 격자선과 빈 우주의 밝기 (0~255) */
+const GRID_LUMA = luma(...(GRID_COLOR as [number, number, number]));
+const BG_LUMA = luma(6, 8, 18);
 const COLOR_TEXT = '#e6ecff';
 const COLOR_SPACE = '#8ff0b4';
 const COLOR_WARM = '#ffb768';
@@ -672,10 +675,11 @@ export class Renderer {
   /**
    * 공간장: 고유 거리의 격자 (grid.ts). 화면 픽셀마다 그 자리의 격자 좌표 (U, V) = (주인공의 좌표 + 주인공을 지나는 세로선·가로선에서의 고유 거리)를 읽어,
    * 이웃 픽셀과 칸 번호가 달라지는 곳(격자선이 지나는 곳)에 한 픽셀을 찍는다. 이웃한 선 사이의 고유 거리는 어디서나 1 이라
+   * 천체 위를 지나는 선은 그만큼 진하게 찍어(alphaOver) 빈 우주 위에서와 똑같이 읽힌다: 배경은 언제나 격자의 뒤에 있다.
    * 밀도가 높은 곳에서는 선이 촘촘해지고 휜다. 평탄한 레벨에서는 타일 경계와 겹치는 정사각 격자다. 화면 전체에 깔고, 벽과 물체는 그 위에 그려진다.
    */
   private drawGrid(cam: Camera, strength: number) {
-    const { ctx, sctx, w, h, uv } = this;
+    const { ctx, sctx, w, h, uv, skyPix } = this;
     if (this.spaceCv.width !== w || this.spaceCv.height !== h) {
       this.spaceCv.width = w;
       this.spaceCv.height = h;
@@ -683,7 +687,8 @@ export class Renderer {
     const img = sctx.createImageData(w, h);
     const data = img.data;
     // 많이 축소하면 선이 빽빽해지므로 옅게 한다
-    const alpha = Math.round(255 * strength * Math.min(1, cam.scale / 14));
+    const alpha = strength * Math.min(1, cam.scale / 14);
+    const plain = Math.round(255 * alpha);
     let any = false;
     for (let y = 0; y < h; y++) {
       for (let x = 0; x < w; x++) {
@@ -696,7 +701,8 @@ export class Renderer {
         data[k] = GRID_COLOR[0];
         data[k + 1] = GRID_COLOR[1];
         data[k + 2] = GRID_COLOR[2];
-        data[k + 3] = alpha;
+        const under = skyPix[y * w + x]; // 이 픽셀의 하늘 (0 = 빈 우주)
+        data[k + 3] = under === 0 ? plain : Math.round(255 * alphaOver(alpha, GRID_LUMA, BG_LUMA, luma(under & 255, (under >>> 8) & 255, (under >>> 16) & 255)));
         any = true;
       }
     }

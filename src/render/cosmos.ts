@@ -404,13 +404,16 @@ export interface Cosmos {
 export const BLOCK = 32;
 export const BLOCK_SLOTS = LAYER_COUNT;
 
-/** 겹의 정의 (먼 것부터): 거리, 칸 크기, 칸에 천체가 있을 확률, 밝기, 푸르게 가라앉는 정도 */
+/**
+ * 겹의 정의 (먼 것부터): 거리, 칸 크기, 칸에 천체가 있을 확률, 밝기, 푸르게 가라앉는 정도.
+ * 밝기는 가장 가까운 겹도 절반 아래다: 배경은 공간장·시간장보다 뒤에 있으므로, 옅은 격자와 색조가 천체 위에서도 읽혀야 한다.
+ */
 export const LAYER_DEFS: readonly { name: string; depth: number; cell: number; fill: number; light: number; haze: number }[] = [
-  { name: '먼 성운·은하군', depth: 5, cell: 512, fill: 1, light: 0.4, haze: 0.6 },
+  { name: '먼 성운·은하군', depth: 5, cell: 512, fill: 1, light: 0.26, haze: 0.6 },
   { name: '별', depth: 4, cell: 64, fill: 0.3, light: 0.95, haze: 0 },
-  { name: '먼 천체', depth: 3, cell: 64, fill: 0.42, light: 0.5, haze: 0.42 },
-  { name: '중간 천체', depth: 2, cell: 128, fill: 0.5, light: 0.66, haze: 0.2 },
-  { name: '가까운 천체', depth: 1, cell: 256, fill: 0.56, light: 0.8, haze: 0 },
+  { name: '먼 천체', depth: 3, cell: 64, fill: 0.42, light: 0.32, haze: 0.42 },
+  { name: '중간 천체', depth: 2, cell: 128, fill: 0.5, light: 0.38, haze: 0.2 },
+  { name: '가까운 천체', depth: 1, cell: 256, fill: 0.56, light: 0.44, haze: 0 },
 ];
 
 const TAU = Math.PI * 2;
@@ -591,9 +594,14 @@ export function bodyFrame(b: Body, tau: number, into?: Frame): Frame {
 
 // ---------- 그리기 ----------
 
+/** 하늘 도트의 밝기(0~255)가 넘지 않는 한도. 어두운 곳은 거의 그대로 두고 밝은 곳(항성, 은하의 중심)만 부드럽게 누른다: 배경이 장보다 앞에 보이지 않게 */
+export const SKY_LUMA_MAX = 80;
+
 /** 겹의 밝기와 대기 원근을 입힌 색 */
 export function layerColor(layer: Pick<Layer, 'light' | 'haze'>, r: number, g: number, b: number, glow = 1): [number, number, number] {
-  const k = layer.light * glow, hz = layer.haze;
+  const hz = layer.haze;
+  const l = (0.3 * (r * (1 - hz) + HAZE[0] * hz) + 0.59 * (g * (1 - hz) + HAZE[1] * hz) + 0.11 * (b * (1 - hz) + HAZE[2] * hz)) * layer.light * glow;
+  const k = (layer.light * glow) / Math.hypot(1, l / SKY_LUMA_MAX);
   return [Math.round((r * (1 - hz) + HAZE[0] * hz) * k), Math.round((g * (1 - hz) + HAZE[1] * hz) * k), Math.round((b * (1 - hz) + HAZE[2] * hz) * k)];
 }
 
