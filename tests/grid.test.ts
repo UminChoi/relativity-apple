@@ -252,7 +252,7 @@ describe('렌더러', () => {
   const body = src.slice(src.indexOf('private drawGrid('), src.indexOf('private drawSky('));
 
   it('공간장은 격자 하나로만 그린다: 점 농도, 휘어짐을 키운 격자, 보조 격자선, 밀도 등고선 긋기가 없다', () => {
-    expect(src).toMatch(/this\.drawGrid\(cam, view\.paused\)/);
+    expect(src).toMatch(/this\.drawGrid\(cam, strengthAt\(GRID_STRENGTH, e\)\)/);
     expect(src).not.toMatch(/drawDensity|densityLevel|densityDot|drawWarp|warpOffset|lineAlpha|lineOrder|WARP_GAIN/);
     expect(src).not.toMatch(/strokeContours\(cam, sCont/);
     expect(src).toMatch(/labelContours\(cam, sCont/); // 정지 중의 밀도 값은 그대로 적는다

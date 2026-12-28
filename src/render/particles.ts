@@ -1,6 +1,7 @@
-// 화면에 드문드문 나타났다 사라지는 입자 (시간의 흐름). 각 입자의 속도와 수명은 T(입자 위치) / T(주인공 위치)에 비례해 흐른다.
+// 별똥별처럼 가끔 하나씩 나타나 짧게 지나가고 사라지는 입자 (시간의 흐름). 각 입자의 속도·수명·쉬는 시간은 T(입자 위치) / T(주인공 위치)에 비례해 흐른다.
 // 표시용이므로 시뮬레이션 상태에는 들어가지 않는다 (자체 난수 사용).
-// 개수는 화면 기준으로 정해져 있다(COUNT 개): 맵이 크든 작든, 화면이 축소되든 화면에 보이는 것은 언제나 COUNT 개 이하.
+// 개수는 화면 기준으로 정해져 있다(COUNT 개): 맵이 크든 작든, 화면이 축소되든 화면에 보이는 것은 언제나 COUNT 개 이하이고,
+// 입자마다 사라진 뒤 한참 쉬었다가(GAP) 다시 나타나므로 대개는 0~1개만 보인다.
 // 입자는 맵 안에 갇혀 있지 않다: 화면에 보이는 범위 전체(맵 밖의 열린 공간, 경계벽 너머)에 고르게 생긴다.
 import { DT } from '../sim/constants';
 import { lapseAt } from '../sim/metric';
@@ -13,7 +14,7 @@ export interface Particle {
   vy: number;
   /** 마지막으로 계산한 속도 비율 (그릴 때 꼬리 길이에 사용) */
   ratio: number;
-  /** 태어난 뒤 흐른 자기 시간 (초): 주인공의 시간 dt 동안 dt × ratio 만큼 간다 */
+  /** 나타난 뒤 흐른 자기 시간 (초): 주인공의 시간 dt 동안 dt × ratio 만큼 간다. 음수면 아직 나타나지 않고 쉬는 중 (0 이 되면 나타난다) */
   age: number;
   /** 수명 (자기 시간, 초). age 가 여기에 이르면 사라지고 다른 곳에서 다시 생긴다 */
   life: number;
@@ -37,7 +38,10 @@ export interface Particles {
 }
 
 /** 입자 수: 화면에 보이는 것은 언제나 이 수 이하 */
-export const COUNT = 36;
+export const COUNT = 3;
+/** 사라진 뒤 다시 나타나기까지 쉬는 시간의 범위 (자기 시간, 초). 입자마다, 번번이 다르다 */
+export const GAP_MIN = 1.5;
+export const GAP_MAX = 7;
 /** 수명의 범위 (자기 시간, 초) */
 export const LIFE_MIN = 0.6;
 export const LIFE_MAX = 1.5;
@@ -46,7 +50,7 @@ export const FADE = 0.3;
 /** 밝기의 단계 수 (도트 그림답게 끊어서 변한다) */
 export const FADE_STEPS = 4;
 /** 주인공의 시간으로 이만큼 지나면 수명이 남았어도 사라진다 (블랙홀 곁처럼 시간이 거의 멈춘 곳) */
-export const SEEN_MAX = 12;
+export const SEEN_MAX = 24;
 /** 새 자리를 고를 때 뽑아 보는 후보 수 */
 const CANDIDATES = 8;
 
@@ -88,13 +92,14 @@ function respawn(p: Particle, state: State, rect: Rect, rnd: () => number): void
     }
   }
   const ang = rnd() * Math.PI * 2;
-  const sp = 0.35 + rnd() * 0.5; // 타일/초 (비율 1일 때)
+  const sp = 1.2 + rnd() * 1.2; // 타일/초 (비율 1일 때). 짧은 수명 동안 한두 타일을 지나간다
   p.x = bx;
   p.y = by;
   p.vx = Math.cos(ang) * sp;
   p.vy = Math.sin(ang) * sp;
   p.life = LIFE_MIN + rnd() * (LIFE_MAX - LIFE_MIN);
-  p.age = 0;
+  // 새 자리에서 한참 쉬었다가 나타난다 (쉬는 시간도 그 자리의 시간으로 흐른다)
+  p.age = -(GAP_MIN + rnd() * (GAP_MAX - GAP_MIN));
   p.seen = 0;
   p.ratio = lapseAt(state, bx, by) / lapseAt(state, state.hero.x, state.hero.y);
 }
@@ -104,15 +109,16 @@ const defaultRect = (state: State): Rect => ({ ...state.bounds });
 
 /**
  * 입자 COUNT 개를 사각형(화면에 보이는 범위) 안에 고르게 놓는다. 레벨마다 언제나 같은 배치.
- * 나이는 저마다 다르게 시작한다 (한꺼번에 나타났다 한꺼번에 사라지지 않게).
+ * 나이는 저마다 다르게 시작한다 (한꺼번에 나타났다 한꺼번에 사라지지 않게). count 는 테스트에서 분포를 볼 때만 바꾼다.
  */
-export function makeParticles(state: State, rect: Rect = defaultRect(state)): Particles {
+export function makeParticles(state: State, rect: Rect = defaultRect(state), count = COUNT): Particles {
   const rnd = mulberry32(state.level.id * 7919 + 13);
   const list: Particle[] = [];
-  for (let i = 0; i < COUNT; i++) {
+  for (let i = 0; i < count; i++) {
     const p: Particle = { x: 0, y: 0, vx: 0, vy: 0, ratio: 1, age: 0, life: 1, seen: 0 };
     respawn(p, state, rect, rnd);
-    p.age = rnd() * p.life;
+    // 쉬는 시간과 수명을 합친 한 바퀴의 어디쯤에서 시작할지를 저마다 다르게
+    p.age += rnd() * (p.life - p.age);
     list.push(p);
   }
   return { list, rect: { ...rect }, rnd };
@@ -128,8 +134,11 @@ export function stepParticles(ps: Particles, state: State, rect: Rect = ps.rect)
   for (const p of ps.list) {
     if (p.age >= p.life || p.seen >= SEEN_MAX || p.x < rect.x0 || p.x > rect.x1 || p.y < rect.y0 || p.y > rect.y1) respawn(p, state, rect, ps.rnd);
     p.ratio = lapseAt(state, p.x, p.y) / heroT;
-    p.x += p.vx * p.ratio * DT;
-    p.y += p.vy * p.ratio * DT;
+    if (p.age >= 0) {
+      // 나타나 있는 동안에만 움직인다 (쉬는 동안에는 나타날 자리에서 기다린다)
+      p.x += p.vx * p.ratio * DT;
+      p.y += p.vy * p.ratio * DT;
+    }
     p.age += p.ratio * DT;
     p.seen += DT;
   }

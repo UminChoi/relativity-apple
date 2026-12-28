@@ -24,6 +24,7 @@ import {
 } from './sprites';
 import { makeStars, starAlpha, starPos, type Star } from './stars';
 import { tintAlpha, WARM, COOL } from './tint';
+import { GRID_STRENGTH, LINE_STRENGTH, stepEmphasis, strengthAt, TINT_STRENGTH } from './emphasis';
 import { hasSpaceField } from './warp';
 
 /** 시간 색조를 계산하는 블록 크기 (화면 픽셀). 블록마다 장을 한 번 샘플한다 (S = 1 에서 타일당 10칸). */
@@ -35,9 +36,7 @@ const CONTOUR_PX = 4;
 /** 등고선 값을 이만큼(log2) 안쪽으로 당겨, 중심 영역의 평탄한 가장자리에서 선이 흔들리지 않게 한다 */
 const LEVEL_INSET = 0.03;
 /** 시간 색조를 이만큼 옅게 한다 (공간의 격자가 그 위에 겹치므로 바탕은 은은하게) */
-const TIME_SOFT = 0.8;
 /** 시간 등고선의 농도: 평소 / 정지 중 */
-const TIME_LINE = 0.3, TIME_LINE_PAUSED = 0.75;
 /** 균열(걸을 수 없는 허공 타일)의 색과, 걸을 수 있는 곳과 맞닿은 가장자리 줄의 색 */
 /** 화면 밖 주인공 표시의 색 (슬라임의 몸 색) */
 const COLOR_HERO_MARK = '#63e08a';
@@ -49,7 +48,7 @@ const SKY_BUDGET_MS = 2;
 /** 한 프레임에 하늘의 시계가 가는 시간의 한도 (초, 주인공의 시간). 되감기·건너뛰기로 시간이 튀어도 하늘은 튀지 않는다 */
 const SKY_DT_MAX = 0.25;
 /** 공간 격자선의 색 [r, g, b] 과 농도 (평소 / 정지 중). 선은 이 한 종류뿐이다 */
-const GRID_COLOR = [143, 240, 180], GRID_ALPHA = 0.14, GRID_ALPHA_PAUSED = 0.28;
+const GRID_COLOR = [143, 240, 180];
 /** 레벨 시작 때 밝아지는 시간 (초) */
 const INTRO_FADE = 0.22;
 /** 떨어져 나간 도트(부스러기)가 보이는 시간 (초) */
@@ -140,6 +139,9 @@ export class Renderer {
   private skyRates = new Float32Array(this.cosmos.bodies.length);
   /** 하늘의 시계를 마지막으로 보낸 때 (animT) */
   private skyT = 0;
+  /** 장 표현의 강조 정도 (0 = 평상시의 옅은 표현, 1 = 정지 화면의 강조)와, 그것을 마지막으로 옮긴 때 (실제 시각, ms) */
+  private emphasis = 0;
+  private emphasisAt = -1;
   private skyImg: ImageData | null = null;
   private skyPix = new Uint32Array(0);
   private skyCv: HTMLCanvasElement;
@@ -203,6 +205,8 @@ export class Renderer {
     this.ghosts = [];
     this.scattered = false;
     this.introAt = performance.now();
+    this.emphasis = 0;
+    this.emphasisAt = -1;
   }
 
   /** 시뮬레이션 한 스텝마다 호출 (정지 중에는 호출하지 않는다) */
@@ -490,8 +494,13 @@ export class Renderer {
     // 두 장은 배경 바로 위, 다른 모든 요소의 아래에 있다. 바닥은 그리지 않는다(열린 공간): 장과 하늘이 그대로 보인다.
     this.updateCoords(state, cam);
     this.drawSky(state, cam);
-    this.drawGrid(cam, view.paused);
-    this.drawTimeTint(state, cam);
+    // 장의 표현은 평상시에는 옅고 정지(분석) 화면에서만 강조된다. 넘어갈 때는 짧게 이어서 바뀐다 (emphasis.ts)
+    const nowMs = performance.now();
+    this.emphasis = stepEmphasis(this.emphasis, view.paused, this.emphasisAt < 0 ? 0 : (nowMs - this.emphasisAt) / 1000);
+    this.emphasisAt = nowMs;
+    const e = this.emphasis;
+    this.drawGrid(cam, strengthAt(GRID_STRENGTH, e));
+    this.drawTimeTint(state, cam, strengthAt(TINT_STRENGTH, e));
 
     const heroLogT = timeLog2At(state, state.hero.x, state.hero.y);
     // 등고선은 맵 안에서만 그린다 (허공 위에 선이 떠 있지 않게)
@@ -506,8 +515,8 @@ export class Renderer {
     for (let k = -10; k <= 10; k++) if (k !== 0) tLevels.push(k * 0.5 - Math.sign(k) * LEVEL_INSET);
     const tCont = hasRegion && (state.timeSrc.length || holes) ? contours((x, y) => timeLog2At(state, x, y) - heroLogT, region, cell, tLevels) : new Map<number, Segment[]>();
     const tColor = (lv: number) => (lv > 0.01 ? COLOR_WARM : lv < -0.01 ? COLOR_COOL : '#ffffff');
-    if (view.paused) this.strokeContours(cam, tCont, tColor, TIME_LINE_PAUSED, null, () => 0);
-    else this.strokeContours(cam, tCont, tColor, TIME_LINE, [3, 4], (lv) => -this.animT * 14 * Math.pow(2, lv));
+    if (view.paused) this.strokeContours(cam, tCont, tColor, strengthAt(LINE_STRENGTH, e), null, () => 0);
+    else this.strokeContours(cam, tCont, tColor, strengthAt(LINE_STRENGTH, e), [3, 4], (lv) => -this.animT * 14 * Math.pow(2, lv));
 
     // 밀도 등고선은 긋지 않고, 정지 중 값을 적을 자리를 찾는 데만 계산한다 (공간장의 선은 격자 하나).
     const sLevels: number[] = [];
@@ -627,7 +636,7 @@ export class Renderer {
    * 시간장의 색조: 화면 블록마다 T(그 위치) / T(주인공) 을 샘플하고, 농도를 몇 단계로 줄여 디더링한다.
    * 하늘과 격자 바로 위, 다른 모든 요소(벽, 물체)의 아래에 칠한다.
    */
-  private drawTimeTint(state: State, cam: Camera) {
+  private drawTimeTint(state: State, cam: Camera, strength: number) {
     const { ctx, w, h } = this;
     if (state.timeSrc.length === 0 && !state.level.holes?.length) return;
     if (this.tint.width !== w || this.tint.height !== h) {
@@ -642,7 +651,7 @@ export class Renderer {
       for (let bx = 0; bx < w; bx += TINT_BLOCK) {
         const wx = (bx + TINT_BLOCK / 2 - w / 2) / cam.scale + cam.cx;
         const l = timeLog2At(state, wx, wy) - heroLogT;
-        const a = tintAlpha(l) * TIME_SOFT;
+        const a = tintAlpha(l) * strength;
         if (a < 0.5 / TINT_LEVELS / 16) continue;
         const c = l >= 0 ? WARM : COOL;
         for (let y = by; y < by + TINT_BLOCK && y < h; y++) for (let x = bx; x < bx + TINT_BLOCK && x < w; x++) {
@@ -665,7 +674,7 @@ export class Renderer {
    * 이웃 픽셀과 칸 번호가 달라지는 곳(격자선이 지나는 곳)에 한 픽셀을 찍는다. 이웃한 선 사이의 고유 거리는 어디서나 1 이라
    * 밀도가 높은 곳에서는 선이 촘촘해지고 휜다. 평탄한 레벨에서는 타일 경계와 겹치는 정사각 격자다. 화면 전체에 깔고, 벽과 물체는 그 위에 그려진다.
    */
-  private drawGrid(cam: Camera, paused: boolean) {
+  private drawGrid(cam: Camera, strength: number) {
     const { ctx, sctx, w, h, uv } = this;
     if (this.spaceCv.width !== w || this.spaceCv.height !== h) {
       this.spaceCv.width = w;
@@ -674,7 +683,7 @@ export class Renderer {
     const img = sctx.createImageData(w, h);
     const data = img.data;
     // 많이 축소하면 선이 빽빽해지므로 옅게 한다
-    const alpha = Math.round(255 * (paused ? GRID_ALPHA_PAUSED : GRID_ALPHA) * Math.min(1, cam.scale / 14));
+    const alpha = Math.round(255 * strength * Math.min(1, cam.scale / 14));
     let any = false;
     for (let y = 0; y < h; y++) {
       for (let x = 0; x < w; x++) {
@@ -836,9 +845,9 @@ export class Renderer {
       if (fx < -30 || fy < -30 || fx > w + 30 || fy > h + 30) continue;
       let tx = p.vx * 0.28 * p.ratio * cam.scale, ty = p.vy * 0.28 * p.ratio * cam.scale;
       const len = Math.hypot(tx, ty);
-      if (len > 26) {
-        tx *= 26 / len;
-        ty *= 26 / len;
+      if (len > 48) {
+        tx *= 48 / len;
+        ty *= 48 / len;
       }
       ctx.globalAlpha = Math.min(0.75, 0.3 + 0.12 * p.ratio) * fade;
       pixelLine(fx, fy, fx - tx, fy - ty, (x, y) => ctx.fillRect(x, y, 1, 1));

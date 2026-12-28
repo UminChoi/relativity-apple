@@ -74,7 +74,7 @@ describe('입자', () => {
 
   it('입자 속도는 T(입자 위치) / T(주인공 위치)에 비례한다', () => {
     const s = createState(level);
-    const ps = makeParticles(s);
+    const ps = makeParticles(s, undefined, 36); // (통계를 보려고 화면의 3개보다 많이)
     const heroT = timeAt(s, s.hero.x, s.hero.y);
     let fast = 0, checked = 0;
     for (let k = 0; k < 300; k++) {
@@ -84,13 +84,14 @@ describe('입자', () => {
         const b = before[i];
         if (p.life !== b.life || p.vx !== b.vx) return; // 이번 스텝에 다시 태어난 입자
         const ratio = timeAt(s, b.x, b.y) / heroT;
+        expect(p.age - b.age).toBeCloseTo(ratio / 60, 9); // 나이(쉬는 시간 포함)도 같은 비율로 먹는다
+        if (b.age < 0) return; // 쉬는 중: 나타날 자리에서 기다린다
         if (ratio > 3.9) fast++;
         checked++;
         expect(Math.hypot(p.x - b.x, p.y - b.y)).toBeCloseTo((Math.hypot(b.vx, b.vy) * ratio) / 60, 9);
-        expect(p.age - b.age).toBeCloseTo(ratio / 60, 9); // 나이도 같은 비율로 먹는다
       });
     }
-    expect(checked).toBeGreaterThan(5000);
+    expect(checked).toBeGreaterThan(500);
     expect(fast).toBeGreaterThan(5);
   });
 
