@@ -12,7 +12,7 @@ import { doorTimer, fruitTimers, routeInfo, timeRatioAt } from './analysis';
 import { levelCamera, toScreen, toWorld, type Camera } from './camera';
 import { drawCosmos, makeCosmos, makeView, tickCosmos } from './cosmos';
 import { chainSegments, contours, type Region, type Segment } from './contours';
-import { makeParticles, refreshRatios, stepParticles, type Particle } from './particles';
+import { makeParticles, refreshRatios, stepParticles, visibleParticles, type Particle } from './particles';
 import { coordsAt, gridCell, HeroGridSolver, screenCoords, type SpaceGrid } from './grid';
 import { warpBox, warpDots, type Dots } from './objwarp';
 import { edgeMark, type EdgeMark } from './offscreen';
@@ -159,6 +159,8 @@ export class Renderer {
   private textCache = new Map<string, HTMLCanvasElement>();
   private art = buildArt();
   private particles: Particle[] = [];
+  /** 마지막으로 그린 화면의 가운데 (월드 좌표). 입자를 화면 둘레에 두는 데 쓴다 */
+  private viewAt: [number, number] | null = null;
   private stars: Star[] = makeStars();
   private slime: SlimeAnim = newSlime();
   /** 도트 수·색별 슬라임 그림 */
@@ -196,6 +198,7 @@ export class Renderer {
   /** 레벨을 새로 시작할 때 */
   reset(state: State) {
     this.particles = makeParticles(state);
+    this.viewAt = null;
     this.slime = newSlime();
     this.lastCount = slimeCount(state.hero.body);
     this.crumbs = [];
@@ -206,7 +209,8 @@ export class Renderer {
 
   /** 시뮬레이션 한 스텝마다 호출 (정지 중에는 호출하지 않는다) */
   stepped(state: State) {
-    stepParticles(this.particles, state);
+    if (this.viewAt) stepParticles(this.particles, state, this.viewAt[0], this.viewAt[1]);
+    else stepParticles(this.particles, state);
     stepSlime(this.slime, state);
     this.stepBody(state);
     this.animT += DT;
@@ -472,6 +476,7 @@ export class Renderer {
     const { ctx, w, h } = this;
     const cam = viewCamera(state, w, h, view);
     refreshRatios(this.particles, state);
+    this.viewAt = [cam.cx, cam.cy];
 
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.imageSmoothingEnabled = false;
@@ -820,18 +825,21 @@ export class Renderer {
     const { ctx, w, h } = this;
     ctx.fillStyle = '#dfe8ff';
     // 꼬리 길이는 속도 비율에 비례: 빠른 곳은 길게, 느린 곳은 점처럼
-    for (const p of this.particles) {
-      const [fx, fy] = toScreen(cam, w, h, p.x, p.y);
-      if (fx < -30 || fy < -30 || fx > w + 30 || fy > h + 30) continue;
-      let tx = p.vx * 0.28 * p.ratio * cam.scale, ty = p.vy * 0.28 * p.ratio * cam.scale;
+    // 입자는 맵 안에 갇혀 있지 않다: 화면에 보이는 범위 전체에 같은 밀도로 있다 (particles.ts)
+    const margin = 30 / cam.scale;
+    const [wx0, wy0] = toWorld(cam, w, h, 0, 0);
+    const [wx1, wy1] = toWorld(cam, w, h, w, h);
+    visibleParticles(this.particles, state, wx0 - margin, wy0 - margin, wx1 + margin, wy1 + margin, (x, y, p, ratio) => {
+      const [fx, fy] = toScreen(cam, w, h, x, y);
+      let tx = p.vx * 0.28 * ratio * cam.scale, ty = p.vy * 0.28 * ratio * cam.scale;
       const len = Math.hypot(tx, ty);
       if (len > 26) {
         tx *= 26 / len;
         ty *= 26 / len;
       }
-      ctx.globalAlpha = Math.min(0.75, 0.3 + 0.12 * p.ratio);
+      ctx.globalAlpha = Math.min(0.75, 0.3 + 0.12 * ratio);
       pixelLine(fx, fy, fx - tx, fy - ty, (x, y) => ctx.fillRect(x, y, 1, 1));
-    }
+    });
     ctx.globalAlpha = 1;
   }
 
