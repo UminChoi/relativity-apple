@@ -7,7 +7,6 @@ export type SfxName = SfxEvent | 'pause' | 'resume';
 export class Sfx {
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
-  private lastPush = 0;
   muted = false;
 
   /** 사용자 입력 시점에 호출: 오디오를 켠다 (지원하지 않는 환경에서는 조용히 넘어감) */
@@ -85,34 +84,28 @@ export class Sfx {
         this.tone(220, 70, 0.5, 'sawtooth', 0.45);
         this.noise(0.3, 0.25, 500, 0.05);
         break;
-      case 'hit': // 순찰 장애물에 부딪힘
-        this.noise(0.22, 0.8, 1800);
-        this.tone(300, 60, 0.3, 'square', 0.4);
+      case 'burn': // 사과가 항성에 불탐: 화르륵
+        this.noise(0.5, 0.7, 3200);
+        this.noise(0.35, 0.5, 900, 0.12);
+        this.tone(420, 90, 0.4, 'sawtooth', 0.22);
+        break;
+      case 'devour': // 블랙홀이 질량체를 삼킴
+        this.tone(180, 26, 0.9, 'sine', 0.8);
+        break;
+      case 'lost': // 사과가 중성자별에 부서지거나 블랙홀에 삼켜짐
+        this.tone(700, 60, 0.45, 'sine', 0.55);
+        break;
+      case 'swallow': // 블랙홀에 삼켜짐: 길게 꺼지는 낮은 음
+        this.tone(320, 28, 0.8, 'sine', 0.8);
+        this.noise(0.6, 0.35, 260, 0.05);
         break;
       case 'win':
         [523, 659, 784, 1047].forEach((f, i) => this.tone(f, f, 0.16, 'triangle', 0.55, i * 0.08));
         break;
-      case 'switchOn':
-        this.tone(440, 660, 0.08, 'square', 0.3);
+      case 'shove': // 질량체를 밀어냄: 묵직한 울림
+        this.tone(130, 48, 0.4, 'sine', 0.9);
+        this.noise(0.14, 0.6, 700);
         break;
-      case 'switchOff':
-        this.tone(660, 440, 0.08, 'square', 0.3);
-        break;
-      case 'doorOpen':
-        this.tone(180, 320, 0.12, 'triangle', 0.5);
-        break;
-      case 'doorClose':
-        this.tone(260, 110, 0.14, 'triangle', 0.6);
-        this.noise(0.08, 0.3, 900, 0.1);
-        break;
-      case 'push': {
-        // 상자 끄는 소리: 너무 촘촘히 나지 않게 간격을 둔다
-        const now = this.ctx.currentTime;
-        if (now - this.lastPush < 0.11) return;
-        this.lastPush = now;
-        this.noise(0.09, 0.35, 420);
-        break;
-      }
       case 'dash': // 대시: 휙 하고 올라가는 바람 소리
         this.noise(0.16, 0.55, 2600);
         this.tone(240, 900, 0.13, 'sawtooth', 0.28);

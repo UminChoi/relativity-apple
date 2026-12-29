@@ -4,11 +4,12 @@ import { describe, expect, it } from 'vitest';
 import { LEVELS } from '../src/levels/levels';
 import { decodeInputs } from '../src/levels/replay';
 import { SOLUTIONS } from '../src/levels/solutions';
-import { doorTimer, fruitTimers, timeRatioAt, toHeroSeconds } from '../src/render/analysis';
+import { fruitTimers, timeRatioAt, toHeroSeconds } from '../src/render/analysis';
 import { followCamera, VIEW_TILES } from '../src/render/camera';
 import { makeParticles, refreshRatios, stepParticles } from '../src/render/particles';
 import { tintAlpha, tintColor } from '../src/render/tint';
 import { timeAt, timeLog2At } from '../src/sim/field';
+import { dashLimit } from '../src/sim/gravity';
 import { createState, step } from '../src/sim/sim';
 import { heroSizeAt } from '../src/sim/world';
 import { roomLevel } from './helpers';
@@ -50,10 +51,12 @@ describe('시간 색조', () => {
         const cur = rel();
         let worst = 0;
         for (let k = 0; k < cur.length; k++) worst = Math.max(worst, Math.abs(tintAlpha(cur[k]) - tintAlpha(prev[k])));
-        expect(worst).toBeLessThan(MAX_ALPHA_STEP);
+        // 블랙홀로 추락하는 동안(대시로도 못 나오는 선 안)에는 떨어지는 만큼 빨리 변한다. 그 밖에서는 언제나 같은 기준이다
+        const falling = s.masses.some((m) => m.def.kind === 'hole' && Math.hypot(m.x - s.hero.x, m.y - s.hero.y) < dashLimit(m.def)!);
+        expect(worst).toBeLessThan(falling ? 0.15 : MAX_ALPHA_STEP);
         prev = cur;
         const c = followCamera(s, 1280, 720);
-        expect(Math.abs(Math.log2(c.scale / cam.scale))).toBeLessThan(MAX_ZOOM_STEP);
+        expect(Math.abs(Math.log2(c.scale / cam.scale))).toBeLessThan(falling ? 0.15 : MAX_ZOOM_STEP);
         // 화면상 크기는 그대로
         expect(heroSizeAt(s, s.hero.x, s.hero.y) * c.scale).toBeCloseTo(screenSize, 6);
         // 주인공의 화면 위치는 주인공이 움직인 만큼만 변한다. 확대·축소로는 변하지 않는다 (세상이 주인공을 중심으로 변한다)
@@ -114,7 +117,6 @@ describe('분석 모드의 환산값', () => {
       { type: 'apple', x: 24, y: 2.5, R: 10 },
       { type: 'seed', x: 24, y: 6.5, G: 8, R: 6 },
       { type: 'apple', x: 6, y: 2.5, R: 10 },
-      { type: 'door', x: 24, y: 4, w: 1, h: 1, open: 3, closed: 5 },
     ],
   });
 
@@ -133,7 +135,6 @@ describe('분석 모드의 환산값', () => {
     expect(fruitTimers(s, fast)!.fresh).toBeCloseTo(5, 9); // T=2 인 곳의 10초 = 주인공(T=1) 기준 5초
     expect(fruitTimers(s, normal)!.fresh).toBeCloseTo(10, 9);
     expect(fruitTimers(s, seed)).toMatchObject({ grow: 4, fresh: 3 });
-    expect(doorTimer(s, s.doors[0])).toMatchObject({ opens: false, seconds: 1.5 });
     expect(toHeroSeconds(s, 1, 24, 4.5)).toBeCloseTo(0.5, 9);
 
     // 실제로 기다려 보면 표시한 시간에 썩는다

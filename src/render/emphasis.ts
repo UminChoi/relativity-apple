@@ -17,6 +17,9 @@ export const TINT_STRENGTH: Strength = { play: 0.3, paused: 0.9 };
 /** 시간장: 등고선의 알파 */
 export const LINE_STRENGTH: Strength = { play: 0.11, paused: 0.8 };
 
+/** 중력: 탈출 한계선의 알파 */
+export const ESCAPE_STRENGTH: Strength = { play: 0.4, paused: 0.95 };
+
 /**
  * 강조의 정도 e (0 = 평상시, 1 = 정지) 를 dt 초만큼 목표 쪽으로 옮긴다. EMPHASIS_FADE 초에 걸쳐 일정한 빠르기로 넘어간다.
  */

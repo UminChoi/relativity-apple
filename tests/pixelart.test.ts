@@ -4,8 +4,8 @@ import { describe, expect, it } from 'vitest';
 import { VIEW_TILES } from '../src/render/camera';
 import { bayer, BAYER4, ditherLevel, pixelArc, pixelLine, PIXEL_ROWS, pixelScale, TILE_PX } from '../src/render/pixel';
 import {
-  APPLE, APPLE_STAGES, appleStage, boxTile, decodeSprite, doorTile, floorTile, PALETTE, patrolSprite, SEEDS, seedStage, SLIME_BODY, SLIME_DEAD,
-  switchTile, wallTile,
+  APPLE, APPLE_STAGES, appleStage, decodeSprite, PALETTE, SEEDS, seedStage, SLIME_BODY, SLIME_DEAD,
+  
 } from '../src/render/sprites';
 import { FRUIT_RADIUS, HERO_BASE_SIZE } from '../src/sim/constants';
 
@@ -23,11 +23,10 @@ describe('해상도', () => {
     for (const [w, h] of [[640, 480], [1280, 720], [1920, 1200], [3840, 2160]]) expect(Number.isInteger(pixelScale(w, h))).toBe(true);
   });
 
-  it('스프라이트는 S = 1 의 화면 크기 그대로 그렸다: 슬라임 16픽셀, 사과·씨앗 12픽셀, 타일 20픽셀', () => {
+  it('스프라이트는 S = 1 의 화면 크기 그대로 그렸다: 슬라임 16픽셀, 사과·씨앗 12픽셀', () => {
     expect(SLIME_BODY.length).toBe(HERO_BASE_SIZE * TILE_PX);
     expect(APPLE.length).toBe(FRUIT_RADIUS * 2 * TILE_PX);
     for (const s of SEEDS) expect(s.length).toBe(FRUIT_RADIUS * 2 * TILE_PX);
-    for (const t of [floorTile(0), wallTile(), boxTile(true), doorTile(), switchTile('plate', true, false)]) expect([t.w, t.h]).toEqual([TILE_PX, TILE_PX]);
   });
 
   it('화면은 저해상도 캔버스를 최근접 확대하고, 렌더러는 흐려지는 그리기(곡선 경로·부드러운 확대·글자 직접 그리기)를 쓰지 않는다', () => {
@@ -71,18 +70,6 @@ describe('스프라이트 데이터', () => {
     expect([0, 0.33, 0.35, 0.66, 0.68, 1].map(seedStage)).toEqual([0, 0, 1, 1, 2, 2]);
   });
 
-  it('함수로 그린 텍스처: 순찰 장애물은 두 프레임이 다르고 가운데가 차 있다, 스위치는 켜짐/꺼짐이 다르다', () => {
-    const p0 = patrolSprite(0), p1 = patrolSprite(1);
-    expect([p0.w, p0.h]).toEqual([15, 15]);
-    expect(p0.data[(7 * 15 + 7) * 4 + 3]).toBe(255);
-    expect(p0.data[3]).toBe(0); // 모서리는 투명
-    expect(Array.from(p0.data)).not.toEqual(Array.from(p1.data));
-    for (const kind of ['plate', 'toggle'] as const) for (const time of [true, false]) {
-      expect(Array.from(switchTile(kind, time, true).data)).not.toEqual(Array.from(switchTile(kind, time, false).data));
-    }
-    expect(Array.from(boxTile(true).data)).not.toEqual(Array.from(boxTile(false).data));
-    expect(Array.from(floorTile(0).data)).not.toEqual(Array.from(floorTile(1).data));
-  });
 });
 
 describe('픽셀 선·원·디더링', () => {
@@ -218,13 +205,15 @@ describe('분해되는 슬라임의 도트', () => {
   });
 
   it('얼굴: 온전할 때는 원래 자리, 작아지면 눈이 작아지고 몸 안쪽에 놓인다', () => {
-    expect(slimeFace(SLIME_FULL)).toEqual({ leftX: 3, rightX: 10, eyeY: 5, eyeW: 3, eyeH: 4, mouthY: 11, mouthW: 4 });
+    expect(slimeFace(SLIME_FULL)).toEqual({ leftX: 3, rightX: 10, eyeY: 6, eyeW: 3, eyeH: 4 });
     let prevW = 3;
     for (let c = SLIME_FULL; c >= SLIME_MIN; c--) {
       const f = slimeFace(c), m = slimeMask(c);
       expect(f.eyeW).toBeLessThanOrEqual(prevW);
       prevW = f.eyeW;
       expect(f.rightX, `count ${c}`).toBeGreaterThanOrEqual(f.leftX + f.eyeW + 1); // 두 눈 사이가 한 칸 이상
+      const rows = [...Array(16).keys()].filter((y) => m.subarray(y * 16, y * 16 + 16).includes(1));
+      expect(Math.abs(f.eyeY + f.eyeH / 2 - (rows[0] + rows[rows.length - 1] + 1) / 2), `count ${c}`).toBeLessThanOrEqual(0.5); // 위아래 한가운데
       for (const ex of [f.leftX, f.rightX]) expect(m[f.eyeY * 16 + ex], `count ${c}`).toBe(1);
     }
     expect(slimeFace(SLIME_MIN).eyeW).toBe(1);

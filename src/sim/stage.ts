@@ -29,7 +29,7 @@ export function stageOf(width: number, height: number, follow = false): Bounds {
   return { x0: width / 2 - w / 2, y0: height / 2 - h / 2, x1: width / 2 + w / 2, y1: height / 2 + h / 2 };
 }
 
-/** 주인공과 상자가 있을 수 있는 범위: 무대에서 BOUND_MARGIN 만큼 더 나간 곳까지 (정수 타일에 맞춘다). 그 밖은 보이지 않는 벽 */
+/** 주인공과 질량체가 있을 수 있는 범위: 무대에서 BOUND_MARGIN 만큼 더 나간 곳까지 (정수 타일에 맞춘다). 그 밖은 보이지 않는 벽 */
 export function boundsOf(width: number, height: number, follow = false): Bounds {
   const s = stageOf(width, height, follow);
   return { x0: Math.floor(s.x0 - BOUND_MARGIN), y0: Math.floor(s.y0 - BOUND_MARGIN), x1: Math.ceil(s.x1 + BOUND_MARGIN), y1: Math.ceil(s.y1 + BOUND_MARGIN) };

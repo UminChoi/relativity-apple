@@ -1,8 +1,11 @@
 // 분석 모드(정지 중)에 보여 주는 값의 계산. 그리기와 분리해 테스트할 수 있게 둔다.
-import { timeLog2At } from '../sim/field';
+import { massRadius, timeLog2At } from '../sim/field';
 import { clockAlong, lapseAt, properLength, travelTime } from '../sim/metric';
-import { doorScheduledOpen, doorTimeToChange } from '../sim/sim';
-import type { Door, Fruit, State } from '../sim/types';
+import { DT } from '../sim/constants';
+import { gravityAt } from '../sim/gravity';
+import { coordVelocity, metricAt } from '../sim/metric';
+import { fruitSizeAt } from '../sim/world';
+import type { Fruit, MassKind, State } from '../sim/types';
 
 /** (x, y)의 시간 배율을 주인공 현재 위치 대비 비율로 (예: 0.5, 1, 2) */
 export function timeRatioAt(state: State, x: number, y: number): number {
@@ -21,9 +24,30 @@ export function fruitTimers(state: State, f: Fruit): { grow?: number; fresh: num
   return null;
 }
 
-/** 문이 다음에 열리거나 닫힐 때까지 (주인공 기준 초) */
-export function doorTimer(state: State, d: Door): { opens: boolean; seconds: number } {
-  return { opens: !doorScheduledOpen(d), seconds: toHeroSeconds(state, doorTimeToChange(d), d.x + d.w / 2, d.y + d.h / 2) };
+/**
+ * 못 박히지 않은 사과·씨앗이 지금 상태 그대로 끌려가 질량체에 닿을 때까지의 길과 시간 (주인공이 가만히 있을 때의 주인공 기준 초), 그리고 닿는 질량체의 종류.
+ * 질량체는 지금 자리에 멈춰 있다고 본다.
+ * 끌리지 않거나 limit 초(사과의 시간) 안에 닿지 않으면 null.
+ */
+export function fallOf(state: State, f: Fruit, limit = 60): { seconds: number; into: MassKind; path: [number, number][] } | null {
+  if (f.pinned || (f.stage !== 'apple' && f.stage !== 'seed')) return null;
+  let { x, y } = f, seconds = 0;
+  const heroN = lapseAt(state, state.hero.x, state.hero.y);
+  const dt = DT * 2;
+  const path: [number, number][] = [[x, y]];
+  for (let t = 0; t < limit; t += dt) {
+    const [gx, gy] = gravityAt(state, x, y);
+    const v = Math.hypot(gx, gy);
+    if (v < 1e-3) return null;
+    const [vx, vy] = coordVelocity(metricAt(state, x, y), gx, gy, v);
+    seconds += (dt * heroN) / lapseAt(state, x, y);
+    x += vx * dt;
+    y += vy * dt;
+    path.push([x, y]);
+    const hit = state.masses.find((m) => Math.hypot(x - m.x, y - m.y) < massRadius(m) + fruitSizeAt(state, x, y) / (m.def.kind === 'planet' || m.def.kind === 'star' ? 2 : 4));
+    if (hit) return { seconds, into: hit.def.kind, path };
+  }
+  return null;
 }
 
 /**

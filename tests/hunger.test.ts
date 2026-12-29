@@ -2,12 +2,12 @@
 import { describe, expect, it } from 'vitest';
 import { LEVELS } from '../src/levels/levels';
 import { decodeInputs } from '../src/levels/replay';
-import { SOLUTIONS, WRONG_PATHS } from '../src/levels/solutions';
+import { SOLUTIONS } from '../src/levels/solutions';
 import { DT, HUNGER_RESTORE, HUNGER_TIME } from '../src/sim/constants';
 import { lapseAt } from '../src/sim/metric';
 import { createState, hungerRate, starveTime, step } from '../src/sim/sim';
 import type { Level, State } from '../src/sim/types';
-import { roomLevel, runInputs } from './helpers';
+import { roomLevel } from './helpers';
 
 const WAIT = { dx: 0, dy: 0 };
 const RIGHT = { dx: 1, dy: 0 };
@@ -97,7 +97,7 @@ describe('회복', () => {
 
   it('hunger.restore 로 회복량을 줄일 수 있고, 1 을 넘지는 않는다', () => {
     const s = createState(near({ hunger: { restore: 0.3 } }));
-    run(s, 360);
+    run(s, 600);
     while (s.fruits[0].stage !== 'eaten') step(s, RIGHT);
     const before = 1 - s.time / HUNGER_TIME;
     expect(s.hero.body).toBeCloseTo(before + 0.3, 9);
@@ -139,11 +139,11 @@ describe('임계 게임 오버', () => {
   });
 });
 
-describe('기존 레벨 재검증 (분해 적용)', () => {
-  for (const level of LEVELS.filter((l) => l.id <= 15)) {
+describe('모든 레벨 (분해 적용)', () => {
+  for (const level of LEVELS) {
     const time = level.hunger?.time ?? HUNGER_TIME;
 
-    it(`레벨 ${level.id}: 정답으로 클리어되고 몸이 25% 넘게 남는다 (분해 ${time}초)`, () => {
+    it(`레벨 ${level.id}: 정답으로 클리어되고 처음 몸의 1/4 넘게 남는다 (분해 ${time}초)`, () => {
       const s = createState(level);
       let min = 1;
       for (const i of decodeInputs(SOLUTIONS[level.id])) {
@@ -151,7 +151,7 @@ describe('기존 레벨 재검증 (분해 적용)', () => {
         if (s.status === 'playing') min = Math.min(min, s.hero.body);
       }
       expect(s.status).toBe('won');
-      expect(min).toBeGreaterThan(0.25);
+      expect(min).toBeGreaterThan(0.25 * (level.hunger?.start ?? 1));
     });
 
     it(`레벨 ${level.id}: 가만히 기다리기만 하면 실패한다`, () => {
@@ -177,83 +177,4 @@ describe('기존 레벨 재검증 (분해 적용)', () => {
       expect(s.status).toBe('failed');
     });
   }
-
-  it('분해 시간을 따로 정한 레벨은 2, 4, 5, 8, 15 이고, 정답의 가장 긴 공복의 1.3~1.6배다', () => {
-    const tuned = LEVELS.filter((l) => l.id <= 15 && l.hunger?.time !== undefined);
-    expect(tuned.map((l) => l.id)).toEqual([2, 4, 5, 8, 15]);
-    for (const level of tuned) {
-      const s = createState({ ...level, hunger: { time: Infinity } });
-      let last = 0, gap = 0, eaten = 0;
-      for (const i of decodeInputs(SOLUTIONS[level.id])) {
-        step(s, i);
-        const n = s.fruits.filter((f) => f.stage === 'eaten').length;
-        if (n > eaten) {
-          gap = Math.max(gap, s.time - last);
-          last = s.time;
-          eaten = n;
-        }
-      }
-      const ratio = level.hunger!.time! / gap;
-      expect(ratio, `L${level.id}`).toBeGreaterThan(1.3);
-      expect(ratio, `L${level.id}`).toBeLessThan(1.6);
-    }
-  });
-});
-
-describe('"그냥 기다리기"는 굶는다', () => {
-  const starving = WRONG_PATHS.filter((w) => w.name.includes('굶음'));
-
-  it('레벨 4, 15 에 굶어서 실패하는 오답이 저장돼 있다', () => {
-    expect(starving.map((w) => w.level)).toEqual([4, 15]);
-  });
-
-  for (const w of starving) {
-    it(`레벨 ${w.level}: "${w.name}" → 굶어서 실패`, () => {
-      const s = runInputs(LEVELS.find((l) => l.id === w.level)!, w.inputs, 3600);
-      expect(s.status).toBe('failed');
-      expect(s.failReason).toBe('starved');
-      // 사과는 아직 썩지 않았다: 실패의 원인은 기다림이다
-      expect(s.fruits.some((f) => f.stage === 'rotten')).toBe(false);
-    });
-  }
-
-  it('레벨 15: 그 풀이는 분해가 없다면 통한다 (분해 규칙이 막은 것이다)', () => {
-    const L15 = LEVELS.find((l) => l.id === 15)!;
-    const w = starving.find((x) => x.level === 15)!;
-    // 저장된 입력열은 굶는 순간까지이므로, 그 뒤는 씨앗이 자라면 걸어가 먹는 것으로 잇는다
-    const s = createState({ ...L15, hunger: { time: Infinity } });
-    for (const i of decodeInputs(w.inputs)) step(s, i);
-    while (s.status === 'playing' && s.fruits[1].stage === 'seed') step(s, WAIT);
-    for (let k = 0; k < 600 && s.status === 'playing'; k++) step(s, { dx: Math.sign(s.fruits[1].x - s.hero.x), dy: Math.sign(s.fruits[1].y - s.hero.y) });
-    expect(s.status).toBe('won');
-  });
-
-  it('레벨 15: 정답은 깊은 곳(N < 0.2)에서 기다린다. 자기 시간 6초 남짓 동안 씨앗의 시간은 40초 넘게 흐른다', () => {
-    const L15 = LEVELS.find((l) => l.id === 15)!;
-    const s = createState(L15);
-    let waited = 0, seedClock = 0, maxN = 0;
-    for (const i of decodeInputs(SOLUTIONS[15])) {
-      const before = s.fruits[1].growLeft;
-      step(s, i);
-      if (i.dx === 0 && i.dy === 0) {
-        waited += DT;
-        seedClock += before - s.fruits[1].growLeft;
-        maxN = Math.max(maxN, lapseAt(s, s.hero.x, s.hero.y));
-      }
-    }
-    expect(s.status).toBe('won');
-    expect(maxN).toBeLessThan(0.2);
-    expect(waited).toBeGreaterThan(4);
-    expect(waited).toBeLessThan(8);
-    expect(seedClock).toBeGreaterThan(waited * 5);
-  });
-
-  it('레벨 4: 정답은 느린 곳에서 기다려, 씨앗 옆에서 기다릴 때보다 공복이 훨씬 짧다', () => {
-    const L4 = LEVELS.find((l) => l.id === 4)!;
-    const s = runInputs(L4, SOLUTIONS[4]);
-    expect(s.status).toBe('won');
-    expect(s.time).toBeLessThan(L4.hunger!.time!);
-    // 씨앗 옆(N ≈ 1)에서 기다리면 씨앗이 자라는 데만 20초: 분해 시간 16초를 넘는다
-    expect((L4.entities.find((e) => e.type === 'seed') as { G: number }).G).toBeGreaterThan(L4.hunger!.time!);
-  });
 });

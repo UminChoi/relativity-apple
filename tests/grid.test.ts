@@ -2,14 +2,13 @@
 // 실제 계량(metric.ts)으로 잰 값과 일치하는지 수치로 확인한다. 증폭·장식 계수는 없다.
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { LEVELS } from '../src/levels/levels';
+import { fieldState as level } from './fixtures/fields';
 import { distanceField, GRID_SPACING, GRID_STEP, gridCell, gridCoords, gridKey, sampleField, spaceGrid, spaceIsFlat, type DistanceField } from '../src/render/grid';
 import { spaceAt } from '../src/sim/field';
 import { metricAt, norm, properLength } from '../src/sim/metric';
 import { createState, step } from '../src/sim/sim';
 import type { State } from '../src/sim/types';
 
-const level = (id: number) => createState(LEVELS.find((l) => l.id === id)!);
 const CURVED = [6, 12, 14, 15];
 const grad = (f: DistanceField, x: number, y: number, h = 0.03): [number, number] => [
   (sampleField(f, x + h, y) - sampleField(f, x - h, y)) / (2 * h),
@@ -64,7 +63,7 @@ function crossing(s: State, u: DistanceField, v: DistanceField, n: number, m: nu
 
 describe('평탄한 공간: 균등한 정사각 격자', () => {
   it('공간장이 없는 레벨은 U = x, V = y 그대로다 (거리 함수를 풀지 않는다)', () => {
-    for (const id of [1, 2, 3, 4, 5, 8, 9, 10, 11, 16, 17]) {
+    for (const id of [1, 2, 3, 8]) {
       const s = level(id);
       expect(spaceIsFlat(s)).toBe(true);
       const g = spaceGrid(s);
@@ -235,11 +234,11 @@ describe('기준점을 고정하면 격자는 장에만 달려 있다 (주인공
     expect(Array.from(g1.u!.data)).toEqual(Array.from(g0.u!.data));
   });
 
-  it('스위치로 원천 세기가 바뀌면 격자도 바뀐다 (레벨 14: 토글로 ×2 → ×½)', () => {
+  it('원천 세기가 바뀌면 격자도 바뀐다 (레벨 14: ×2 → ×½)', () => {
     const s = level(14);
     const before = gridKey(s);
     const dense = sampleField(spaceGrid(s).u!, 16, 3.5) - sampleField(spaceGrid(s).u!, 7, 3.5);
-    s.spaceSrc[0].cur = s.spaceSrc[0].from = s.spaceSrc[0].to = -1;
+    s.spaceSrc[0].cur = -1;
     expect(gridKey(s)).not.toBe(before);
     const sparse = sampleField(spaceGrid(s).u!, 16, 3.5) - sampleField(spaceGrid(s).u!, 7, 3.5);
     expect(dense).toBeGreaterThan(15); // 9타일 × 2 에 조금 못 미친다: 맵 밖(열린 곳)의 덜 빽빽한 곳으로 돌아가는 길이 더 짧다
@@ -267,9 +266,9 @@ describe('렌더러', () => {
     expect(src.match(/GRID_COLOR\[/g)!.length).toBe(3);
   });
 
-  it('겹치는 순서: 공간장(격자) → 시간장(색조 → 등고선) → 벽·균열 → 물체 → 값 표시. 장은 벽과 물체보다 아래', () => {
+  it('겹치는 순서: 공간장(격자) → 시간장(색조 → 등고선) → 균열 → 물체 → 값 표시. 장은 균열과 물체보다 아래', () => {
     const draw = src.slice(src.indexOf('draw(state: State, view: ViewOpts)'));
-    const ground = draw.indexOf('this.drawGround('), grid = draw.indexOf('this.drawGrid('), tint = draw.indexOf('this.drawTimeTint('), hero = draw.indexOf('this.drawHero(');
+    const ground = draw.indexOf('this.drawRifts('), grid = draw.indexOf('this.drawGrid('), tint = draw.indexOf('this.drawTimeTint('), hero = draw.indexOf('this.drawHero(');
     expect(tint).toBeGreaterThan(grid);
     expect(draw.indexOf('this.strokeContours(cam, tCont')).toBeGreaterThan(tint);
     expect(draw.lastIndexOf('this.strokeContours(cam, tCont')).toBeLessThan(ground);

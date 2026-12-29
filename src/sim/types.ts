@@ -1,7 +1,5 @@
 // 레벨 데이터 형식과 시뮬레이션 상태 타입.
 
-export type FieldKind = 'time' | 'space';
-
 /** 원천: {모양, 위치, 크기, 세기, 감쇠 거리}. 위치는 중심점(타일 좌표). */
 export interface SourceDef {
   shape: 'circle' | 'rect';
@@ -15,42 +13,42 @@ export interface SourceDef {
   falloff: number;
 }
 
+/** 가벼운 것부터: 행성 < 항성 < 중성자별 < 블랙홀 (MASS_RANK) */
+export type MassKind = 'planet' | 'star' | 'neutron' | 'hole';
+
 /**
- * 블랙홀: 등방 좌표의 슈바르츠실트 계량 ds² = −((1−u)/(1+u))² dt² + (1+u)⁴ (dx² + dy²), u = horizon / ρ.
- * ρ 는 중심까지의 좌표 거리. 시간과 공간을 한꺼번에 정한다: N = (1−u)/(1+u), S = (1+u)².
+ * 질량체: 행성, 항성, 중성자별, 블랙홀. 질량이 있는 곳에만 느린 시간·빽빽한 공간·중력이 생긴다.
+ * 셋의 세기는 따로 정한다 (현실의 값이 아니라 퍼즐에 맞는 값). 표면에서 가장 세고, 표면에서 reach 만큼 떨어진 곳에서 0 이 된다.
  */
-export interface HoleDef {
+export interface MassDef {
+  kind: MassKind;
   /** 중심 [x, y] */
   pos: [number, number];
-  /** 사건의 지평선 반지름 (등방 좌표, 타일). 여기서 u = 1, N = 0 */
-  horizon: number;
-  /** 이 반지름 안쪽은 식 그대로 */
-  inner: number;
-  /** inner ~ outer 에 걸쳐 u 를 부드럽게(smoothstep) 0 으로 줄인다. 바깥은 평평한 공간(N = 1, S = 1) */
-  outer: number;
-}
-
-export interface SwitchTarget {
-  field: FieldKind;
-  /** 해당 필드 원천 목록의 인덱스 */
-  source: number;
-  /** 스위치가 켜졌을 때의 세기 */
-  value: number;
+  /** 표면(블랙홀은 사건의 지평선)의 반지름 (타일) */
+  radius: number;
+  /** 표면에서 바깥으로 영향이 닿는 거리 (타일) */
+  reach: number;
+  /** 표면에서의 시간 배율 (1 미만: 느리다) */
+  slow: number;
+  /** 표면에서의 공간 밀도 (1 초과: 빽빽하다) */
+  dense: number;
+  /** 표면에서 끌어당기는 고유 속력 (타일/초). 걷는 속력 HERO_SPEED 보다 작으면 어디서든 걸어서 벗어날 수 있다 */
+  pull: number;
+  /** 균열의 못으로 고정되어 밀리지도, 끌려가지도 않는다 (블랙홀에 닿으면 삼켜진다) */
+  pinned?: boolean;
+  /**
+   * 공전: pos 에서 시작해 center 둘레를 돈다 (한 바퀴에 자기 시간으로 period 초, 양수면 화면에서 시계 방향).
+   * center 가 같은 것들은 한 무리로 함께 돈다. 공전하는 동안에는 서로의 중력에 끌려 떨어지지 않는다.
+   * 하나라도 밀리거나, 막히거나, 삼켜지면 무리의 공전이 모두 깨진다.
+   */
+  orbit?: { center: [number, number]; period: number };
 }
 
 export type EntityDef =
   | { type: 'player'; x: number; y: number }
-  | { type: 'apple'; x: number; y: number; R: number }
-  | { type: 'seed'; x: number; y: number; G: number; R: number }
-  /** 주기 문. x,y,w,h는 타일 단위 사각형. phase: 시작 시 주기 시계 값(초) */
-  | { type: 'door'; x: number; y: number; w: number; h: number; open: number; closed: number; phase?: number }
-  /** 순찰 장애물. path 꼭짓점을 왕복. speed: 고유시간 기준 타일/초 */
-  | { type: 'patrol'; path: [number, number][]; speed: number }
-  /** 상자. size: S=1에서의 크기 */
-  | { type: 'box'; x: number; y: number; size: number }
-  /** 발판/토글 스위치. x,y는 타일 좌표(정수), 그 타일 전체가 발판 */
-  | { type: 'plate'; x: number; y: number; targets: SwitchTarget[] }
-  | { type: 'toggle'; x: number; y: number; targets: SwitchTarget[] };
+  /** pinned: 균열의 못이 박혀 중력에 끌려가지 않는다 */
+  | { type: 'apple'; x: number; y: number; R: number; pinned?: boolean }
+  | { type: 'seed'; x: number; y: number; G: number; R: number; pinned?: boolean };
 
 /** 분해(배고픔) 설정. 생략한 값은 constants.ts 의 기본값. */
 export interface HungerDef {
@@ -67,21 +65,19 @@ export interface Level {
   name: string;
   /**
    * ASCII 타일맵.
-   * '#' 벽, '.' 바닥(열린 공간: 그리지 않는다), ' ' 허공(균열: 걸을 수 없다),
-   * 'L' 'R' 'T' 'B' : 각각 왼쪽/오른쪽/위/아래 절반만 벽이고 나머지 절반은 바닥 (좁은 틈용),
-   * 'W' : 벽. 맵의 가장자리에 있으면 맵 밖으로도 끝없이(보이지 않는 경계까지) 이어진다.
-   * 맵 밖은 열린 공간이다(걸을 수 있다). 단, 가장자리 타일이 'W' 나 ' ' 이면 그 벽·균열이 맵 밖으로 이어진다.
-   * 맵의 크기는 "화면에 다 보여야 하는 범위"를 정한다 (stage.ts).
+   * '#' 우주의 균열(지나갈 수 없다), '.' 열린 공간(그리지 않는다),
+   * 'L' 'R' 'T' 'B' : 각각 왼쪽/오른쪽/위/아래 절반만 균열이고 나머지 절반은 열려 있다 (좁은 틈용),
+   * 'W' : 균열. 맵의 가장자리에 있으면 맵 밖으로도 끝없이(보이지 않는 경계까지) 이어진다.
+   * 맵 밖은 열린 공간이다. 맵의 크기는 "화면에 다 보여야 하는 범위"를 정한다 (stage.ts).
    */
   map: string[];
-  time: SourceDef[];
-  space: SourceDef[];
-  /** 블랙홀 (없으면 생략) */
-  holes?: HoleDef[];
+  /** 질량체 (없으면 생략) */
+  masses?: MassDef[];
+  /** 질량과 상관없는 장의 원천: 텐서를 직접 다루는 저수준 도구. 지금 레벨에서는 쓰지 않는다 */
+  time?: SourceDef[];
+  space?: SourceDef[];
   /** 분해(배고픔) 수치 (없으면 기본값) */
   hunger?: HungerDef;
-  /** 대시를 쓸 수 있는 레벨인가 (기본: 못 씀) */
-  dash?: boolean;
   /** 카메라: 기본은 맵 전체가 보이는 고정 카메라. 'follow' 는 주인공을 따라가는 카메라 (일부러 거대하게 만든 레벨) */
   camera?: 'follow';
   entities: EntityDef[];
@@ -91,10 +87,24 @@ export interface SourceState {
   def: SourceDef;
   /** 현재 log2(세기) */
   cur: number;
-  from: number;
-  to: number;
-  /** 전환 경과 시간 (주인공 시간) */
-  t: number;
+}
+
+/** 질량체의 지금 상태 */
+export interface Mass {
+  def: MassDef;
+  x: number;
+  y: number;
+  /** 밀려서 미끄러지는 속도 (타일/초, 자기 시간). 끌려가는 움직임은 들어 있지 않다 */
+  vx: number;
+  vy: number;
+  /** 온전하면 1. 블랙홀에 삼켜지는 동안 0 으로 줄며(크기와 장이 함께 약해진다), 0 이 되면 목록에서 빠진다 */
+  scale: number;
+  /** 공간장 때문에 달라진 크기: 1 / (다른 질량체들이 만든 공간 밀도). 자기 자신이 만든 장은 들어가지 않는다. 블랙홀은 다른 블랙홀의 장만 받는다 */
+  fit: number;
+  /** 공전하는 중인가 */
+  orbiting: boolean;
+  /** 자기 고유시간 (표시용: 표면 무늬의 움직임) */
+  clock: number;
 }
 
 export interface Hero {
@@ -104,8 +114,13 @@ export interface Hero {
   dirX: number;
   dirY: number;
   moving: boolean;
+  /** 걷는 고유 속도 (타일/초). 관성 때문에 누른 방향의 속도로 서서히 다가간다. 대시와 중력은 들어 있지 않다 */
+  vx: number;
+  vy: number;
   /** 몸의 남은 양. 1 = 온전, 주인공 고유시간에 따라 줄고 사과를 먹으면 회복된다. 0 이하면(대시 중이 아닐 때) 게임 오버 */
   body: number;
+  /** 몸이 흩어졌거나 블랙홀에 삼켜져 더는 없다 (게임 오버 뒤에도 세계는 이어지지만 움직이지도 먹지도 못한다) */
+  gone: boolean;
   /** 대시의 남은 스텝 수 (0 = 대시 중 아님) */
   dash: number;
   /** 대시 방향 (단위 벡터) */
@@ -116,7 +131,11 @@ export interface Hero {
 export interface Fruit {
   x: number;
   y: number;
-  stage: 'seed' | 'apple' | 'eaten' | 'rotten';
+  /** lost: 질량체에 닿아 사라졌다 (무엇에 닿았는지는 lostTo) */
+  stage: 'seed' | 'apple' | 'eaten' | 'rotten' | 'lost';
+  lostTo?: MassKind;
+  /** 균열의 못으로 고정되어 있다 */
+  pinned: boolean;
   /** 씨앗 남은 성장 시간 (고유시간) */
   growLeft: number;
   G: number;
@@ -125,44 +144,6 @@ export interface Fruit {
   fresh: number;
   /** 먹었을 때의 신선도 비율 */
   eatenRatio?: number;
-}
-
-export interface Door {
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-  open: number;
-  closed: number;
-  /** 주기 시계 (문 고유시간) */
-  clock: number;
-  isOpen: boolean;
-  /** 일정상 닫힐 때인데 무언가 있어서 기다리는 중 */
-  holding: boolean;
-}
-
-export interface Patrol {
-  path: [number, number][];
-  speed: number;
-  /** 왕복 경로 위 진행 거리 (0 ~ 2×경로길이) */
-  dist: number;
-  x: number;
-  y: number;
-}
-
-export interface Box {
-  x: number;
-  y: number;
-  base: number;
-}
-
-export interface Switch {
-  kind: 'plate' | 'toggle';
-  x: number;
-  y: number;
-  targets: SwitchTarget[];
-  on: boolean;
-  occupied: boolean;
 }
 
 export interface Input {
@@ -177,18 +158,16 @@ export interface State {
   width: number;
   height: number;
   tiles: string[];
-  /** 주인공과 상자가 있을 수 있는 범위 (맵보다 넓다). 그 밖은 보이지 않는 벽 (stage.ts) */
+  /** 주인공과 질량체가 있을 수 있는 범위 (맵보다 넓다). 그 밖은 보이지 않는 벽 (stage.ts) */
   bounds: { x0: number; y0: number; x1: number; y1: number };
   timeSrc: SourceState[];
   spaceSrc: SourceState[];
   hero: Hero;
   fruits: Fruit[];
-  doors: Door[];
-  patrols: Patrol[];
-  boxes: Box[];
-  switches: Switch[];
+  masses: Mass[];
   status: 'playing' | 'won' | 'failed';
-  failReason?: 'rotten' | 'patrol' | 'starved';
+  /** rotten: 사과가 썩음, burned: 사과가 항성에 불탐, crushed: 사과가 중성자별에 부서짐, lost: 사과가 블랙홀에 삼켜짐, swallowed: 주인공이 블랙홀에 빨려 듦, starved: 굶음 */
+  failReason?: 'rotten' | 'burned' | 'crushed' | 'lost' | 'swallowed' | 'starved';
   /** 주인공 고유시간 경과 */
   time: number;
   steps: number;

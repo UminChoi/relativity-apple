@@ -1,6 +1,6 @@
 // 장의 정의: 중심 영역에서는 세기 그대로, 감쇠 거리에 걸쳐 smoothstep 으로 기본값 1로 돌아온다.
 import { describe, expect, it } from 'vitest';
-import { DT, HERO_SPEED } from '../src/sim/constants';
+import { DT, HERO_INERTIA, HERO_SPEED } from '../src/sim/constants';
 import { spaceAt, timeAt } from '../src/sim/field';
 import { createState, step } from '../src/sim/sim';
 import { roomLevel } from './helpers';
@@ -32,18 +32,22 @@ describe('원천의 모양', () => {
 });
 
 describe('이동', () => {
-  it('8방향 모두 같은 속도(5타일/초)로, 가속 없이 첫 스텝부터 움직인다', () => {
+  it('8방향 모두 같은 속도(5타일/초)에 이른다. 약간의 관성이 있어 빨라지고 멈추는 데 조금 걸린다', () => {
     for (const dx of [-1, 0, 1]) for (const dy of [-1, 0, 1]) {
       if (!dx && !dy) continue;
       const s = createState(roomLevel(20, 20, { entities: [{ type: 'player', x: 10, y: 10 }] }));
       step(s, { dx, dy });
-      expect(Math.hypot(s.hero.x - 10, s.hero.y - 10)).toBeCloseTo(HERO_SPEED * DT, 9);
-      for (let i = 0; i < 29; i++) step(s, { dx, dy });
-      expect(Math.hypot(s.hero.x - 10, s.hero.y - 10)).toBeCloseTo(HERO_SPEED * 0.5, 6);
-      step(s, { dx: 0, dy: 0 });
+      const first = Math.hypot(s.hero.x - 10, s.hero.y - 10);
+      expect(first).toBeGreaterThan(0);
+      expect(first).toBeLessThan(HERO_SPEED * DT * 0.3);
+      for (let i = 0; i < 40; i++) step(s, { dx, dy });
+      expect(Math.hypot(s.hero.vx, s.hero.vy)).toBeCloseTo(HERO_SPEED, 9);
       const [x, y] = [s.hero.x, s.hero.y];
-      step(s, { dx: 0, dy: 0 });
-      expect([s.hero.x, s.hero.y]).toEqual([x, y]); // 키를 떼면 바로 멈춘다
+      for (let i = 0; i < 40; i++) step(s, { dx: 0, dy: 0 });
+      const glide = Math.hypot(s.hero.x - x, s.hero.y - y); // 키를 떼면 몸 반 개쯤 미끄러지다 멈춘다
+      expect(glide).toBeGreaterThan(HERO_SPEED * HERO_INERTIA * 0.8);
+      expect(glide).toBeLessThan(HERO_SPEED * HERO_INERTIA);
+      expect([s.hero.vx, s.hero.vy].map(Math.abs)).toEqual([0, 0]);
     }
   });
 

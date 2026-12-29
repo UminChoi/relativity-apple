@@ -1,7 +1,7 @@
 // 물체의 도트 그림을 격자·하늘과 같은 좌표(화면 픽셀마다의 U, V)로 그린다.
 // 평탄한 곳에서는 그림 그대로(항등), 밀도 S 인 곳에서는 1 / S 로 눌린다. 중심은 물체가 있는 자리 그대로이고, 과장 계수는 없다.
 import { describe, expect, it } from 'vitest';
-import { LEVELS } from '../src/levels/levels';
+import { fieldState as level } from './fixtures/fields';
 import { coordsAt, heroGrid, screenCoords, spaceGrid } from '../src/render/grid';
 import { dotAt, MIN_DENSITY, warpBox, warpDots, type Box, type Dots } from '../src/render/objwarp';
 import { FRUIT_RADIUS, HERO_BASE_SIZE } from '../src/sim/constants';
@@ -10,7 +10,6 @@ import { createState } from '../src/sim/sim';
 import type { State } from '../src/sim/types';
 import { heroSizeAt } from '../src/sim/world';
 
-const level = (id: number) => createState(LEVELS.find((l) => l.id === id)!);
 const W = 240, H = 160;
 
 /** 꽉 찬 n × n 그림: 도트마다 색이 다르다 (r = 열, g = 행) */
@@ -101,7 +100,7 @@ describe('휘어진 공간: 격자와 같은 변환으로 눌린다', () => {
   it('주인공: 그려진 너비·높이가 충돌 크기(고유 크기 / S)와 같다 — 레벨 15 에서 블랙홀로 다가가며, 레벨 6 의 밀도 ×2 안에서', () => {
     const scale = 60;
     const spots: [number, number, number][] = [];
-    const s15 = level(15), hole = s15.level.holes![0];
+    const s15 = level(15), hole = s15.level.masses![0];
     for (const dist of [8, 5, 3.5, 2.5, 1.9]) spots.push([15, hole.pos[0] - dist, hole.pos[1]]);
     spots.push([6, 10.5, 7.75]);
     let densest = 1;
@@ -126,7 +125,7 @@ describe('휘어진 공간: 격자와 같은 변환으로 눌린다', () => {
 
   it('과장 없음: 그려진 넓이 × S² 가 평탄한 곳의 넓이와 같다 (기준점인 주인공 자리에서는 격자가 직각)', () => {
     const scale = 80;
-    const s = level(15), hole = s.level.holes![0];
+    const s = level(15), hole = s.level.masses![0];
     const flat = (HERO_BASE_SIZE * scale) ** 2;
     for (const dist of [6, 4, 2.6]) {
       [s.hero.x, s.hero.y] = [hole.pos[0] - dist, hole.pos[1] + 0.4];
@@ -139,7 +138,7 @@ describe('휘어진 공간: 격자와 같은 변환으로 눌린다', () => {
 
   it('사과: 밀도가 높은 곳의 사과는 주인공과 같은 비율(1 / S)로 작게 보인다. 주인공에게서 떨어져 있어도 중심은 제자리', () => {
     const scale = 70;
-    const s = level(15), hole = s.level.holes![0];
+    const s = level(15), hole = s.level.masses![0];
     // 주인공은 멀리, 사과는 블랙홀 가까이
     [s.hero.x, s.hero.y] = [hole.pos[0] - 7, hole.pos[1] + 1];
     const g = heroGrid(s);
@@ -173,7 +172,7 @@ describe('휘어진 공간: 격자와 같은 변환으로 눌린다', () => {
   });
 
   it('격자·하늘과 같은 좌표: 물체의 도트 경계는 격자 좌표의 등간격 — 고유 크기 1 인 물체는 정확히 격자 한 칸을 채운다', () => {
-    const s = level(15), hole = s.level.holes![0];
+    const s = level(15), hole = s.level.masses![0];
     [s.hero.x, s.hero.y] = [hole.pos[0] - 5, hole.pos[1] - 1];
     const g = heroGrid(s);
     const cam = { cx: hole.pos[0] - 3, cy: hole.pos[1], scale: 50 };
@@ -196,7 +195,7 @@ describe('휘어진 공간: 격자와 같은 변환으로 눌린다', () => {
   });
 
   it('주인공이 움직이면(기준점이 바뀌면) 멀리 있는 물체의 모양도 함께 바뀐다: 격자와 같은 변환을 쓰기 때문', () => {
-    const s = level(15), hole = s.level.holes![0];
+    const s = level(15), hole = s.level.masses![0];
     const at: [number, number] = [hole.pos[0] - 2.4, hole.pos[1] - 1.5];
     const shape = (hx: number, hy: number) => {
       [s.hero.x, s.hero.y] = [hx, hy];

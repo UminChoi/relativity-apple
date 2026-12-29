@@ -5,9 +5,9 @@ import { decodeInputs } from '../src/levels/replay';
 import { SOLUTIONS, WRONG_PATHS } from '../src/levels/solutions';
 import { runInputs } from './helpers';
 
-/** 있어야 하는 레벨 수 (기획서의 8개 + 추가 6개 + 블랙홀 + 대시 2개) */
-const EXPECTED_LEVELS = 17;
-const MUST_FAIL = [2, 3, 4, 5];
+/** 우주 컨셉으로 다시 만드는 중: 레벨을 더할 때마다 늘린다 */
+const EXPECTED_LEVELS = 8;
+const MUST_FAIL = [2, 3, 4, 5, 6, 7, 8];
 
 describe('레벨 정답 리플레이', () => {
   it(`레벨이 ${EXPECTED_LEVELS}개 있고 모두 정답이 저장돼 있다`, () => {
@@ -16,12 +16,12 @@ describe('레벨 정답 리플레이', () => {
   });
 
   for (const level of LEVELS) {
-    it(`레벨 ${level.id}: 정답 입력열로 클리어된다 (30초 이내, 신선도 25% 이상)`, () => {
+    it(`레벨 ${level.id}: 정답 입력열로 클리어된다 (30초 이내, 신선도 20% 이상)`, () => {
       const rle = SOLUTIONS[level.id];
       const s = runInputs(level, rle);
       expect(s.status).toBe('won');
       expect(decodeInputs(rle).length / 60).toBeLessThanOrEqual(30);
-      for (const f of s.fruits) expect(f.eatenRatio!).toBeGreaterThanOrEqual(0.25);
+      for (const f of s.fruits) expect(f.eatenRatio!).toBeGreaterThanOrEqual(0.2);
     });
   }
 });

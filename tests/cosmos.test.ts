@@ -1,18 +1,18 @@
 // 배경의 우주: 깊이가 다른 겹, 도트 그림, 천체마다의 시계.
 // 천체의 시계는 주인공의 시간 dt 동안 dt × N(천체 자리) / N(주인공 자리) 만큼 간다 — 사과가 익고 썩는 것과 같은 규칙이고, 곱하는 계수는 없다.
 import { describe, expect, it } from 'vitest';
-import { LEVELS } from '../src/levels/levels';
+import { fieldState as level } from './fixtures/fields';
 import {
   advanceClocks, bodyAt, bodyFrame, clockRate, COSMOS_SIZE, COSMOS_TEXELS, drawCosmos, galaxyArt, HAZE, LAYER_DEFS, layerColor, locateBodies,
-  makeCosmos, makeView, nebulaArt, partPose, planetArt, PLANET_PALS, poseBodies, sparkleArt, starArt, starGlow, STAR_SHOWN, texelColor, tickCosmos, unpackColor, type Frame,
+  makeCosmos, makeView, nebulaArt, partPose, poseBodies, sparkleArt, starGlow, STAR_SHOWN, texelColor, tickCosmos, unpackColor, type Frame,
 } from '../src/render/cosmos';
 import { TILE_PX } from '../src/render/pixel';
 import { DT } from '../src/sim/constants';
 import { lapseAt } from '../src/sim/metric';
 import { createState } from '../src/sim/sim';
 
-const level = (id: number) => createState(LEVELS.find((l) => l.id === id)!);
 const cosmos = makeCosmos();
+const GALAXY = [[30, 28, 70], [58, 54, 120], [96, 90, 170], [146, 138, 214], [204, 196, 240], [250, 240, 214]] as const;
 const colors = (f: Frame) => {
   const set = new Set<number>();
   for (let k = 0; k < f.data.length; k += 4) if (f.data[k + 3]) set.add((f.data[k] << 16) | (f.data[k + 1] << 8) | f.data[k + 2]);
@@ -67,12 +67,9 @@ describe('배치: 언제나 같은 우주', () => {
     });
   });
 
-  it('종류가 고루 있다: 먼 성운·은하군, 별, 은하, 성운, 행성, 항성계', () => {
+  it('종류가 고루 있다: 먼 성운·은하군, 별, 은하, 성운. 놀이의 질량체와 헷갈리는 항성·행성은 없다', () => {
     const kinds = new Set(cosmos.bodies.map((b) => b.kind));
-    expect(kinds).toEqual(new Set(['backdrop', 'sparkle', 'galaxy', 'nebula', 'planet', 'system']));
-    // 위성이 도는 행성과, 행성이 도는 항성계가 있다
-    expect(cosmos.bodies.some((b) => b.kind === 'planet' && b.parts.length >= 2)).toBe(true);
-    expect(cosmos.bodies.some((b) => b.kind === 'system' && b.parts.length >= 3)).toBe(true);
+    expect(kinds).toEqual(new Set(['backdrop', 'sparkle', 'galaxy', 'nebula']));
   });
 
   it('별은 적다: 화면(21×12타일)에 한 번에 보이는 별이 열 개를 넘지 않는다', () => {
@@ -108,7 +105,7 @@ describe('깊이', () => {
   });
 
   it('먼 겹의 천체는 그림 자체가 작다: 같은 종류끼리 가까운 겹일수록 크다', () => {
-    for (const kind of ['galaxy', 'nebula', 'planet'] as const) {
+    for (const kind of ['galaxy', 'nebula'] as const) {
       const mean = [2, 3, 4].map((li) => {
         const list = cosmos.bodies.filter((b) => b.kind === kind && b.layer === li).map((b) => b.parts[0].art.h);
         return list.length ? list.reduce((a, b) => a + b, 0) / list.length : NaN;
@@ -163,8 +160,6 @@ describe('깊이', () => {
 describe('도트 그림', () => {
   it('그림마다 색이 8가지를 넘지 않는다 (5~8색 도트 셰이딩)', () => {
     const arts = [
-      planetArt(24, PLANET_PALS[0], 'gas', 3, true), planetArt(20, PLANET_PALS[2], 'rock', 5, false), planetArt(9, PLANET_PALS[1], 'gas', 7, true),
-      starArt(7, 0, 1), starArt(5, 1, 2), starArt(4, 2, 3),
       galaxyArt(40, [[30, 28, 70], [58, 54, 120], [96, 90, 170], [146, 138, 214], [204, 196, 240], [250, 240, 214]], 4),
       nebulaArt(60, { a: [[44, 30, 82], [80, 52, 126], [124, 82, 170], [184, 136, 214]], b: [[30, 78, 100], [62, 132, 146], [150, 214, 208]] }, 9),
       sparkleArt(3, 0),
@@ -174,57 +169,6 @@ describe('도트 그림', () => {
     for (const a of arts.slice(0, 2)) expect(colors(a.frame(0)).size).toBeGreaterThanOrEqual(5);
     // 우주에 실제로 놓인 그림도 모두
     for (const b of cosmos.bodies) for (const p of b.parts) if (p.art.w * p.art.h < 120 * 120) expect(colors(p.art.frame(0)).size).toBeLessThanOrEqual(8);
-  });
-
-  it('행성: 그림자 면, 띠·크레이터, 대기의 밝은 테두리, 고리(앞쪽만 몸을 가로지른다)', () => {
-    const pal = PLANET_PALS[0];
-    const a = planetArt(22, pal, 'gas', 3, true), f = a.frame(0);
-    const at = (dx: number, dy: number) => {
-      const k = ((dy + (f.h - 1) / 2) * f.w + dx + (f.w - 1) / 2) * 4;
-      return f.data[k + 3] ? [f.data[k], f.data[k + 1], f.data[k + 2]] : null;
-    };
-    // 빛은 왼쪽 위에서: 오른쪽 아래 가장자리는 가장 어두운 색(그림자 면), 왼쪽 위 가장자리는 가장 밝은 색(대기 테두리)
-    expect(at(13, 15)).toEqual([...pal[0]]);
-    expect(at(-15, -15)).toEqual([...pal[pal.length - 1]]);
-    // 고리: 몸 밖 옆으로 뻗고, 아래쪽(앞)은 몸 위를 지나고, 위쪽(뒤)은 몸에 가려진다
-    const ring = (c: number[] | null) => c !== null && !pal.some((p) => p[0] === c[0] && p[1] === c[1] && p[2] === c[2]);
-    expect(ring(at(34, 0))).toBe(true);
-    expect(at(38, 0)).toBe(null); // 고리 사이의 틈
-    let front = 0, back = 0;
-    for (let dx = -12; dx <= 12; dx++) for (let dy = 1; dy <= 8; dy++) if (ring(at(dx, dy))) front++;
-    for (let dx = -12; dx <= 12; dx++) for (let dy = -8; dy <= -1; dy++) if (ring(at(dx, dy))) back++;
-    expect(front).toBeGreaterThan(10);
-    expect(back).toBe(0);
-    // 암석 행성에는 어두운 크레이터가 있다
-    const rock = planetArt(20, PLANET_PALS[2], 'rock', 5, false).frame(0);
-    expect(colors(rock).size).toBeGreaterThanOrEqual(5);
-  });
-
-  it('사과·상자와 헷갈리지 않는다: 행성·달의 색에 선명한 빨강·주황이 없다', () => {
-    for (const pal of PLANET_PALS) for (const [r, g, b] of pal) {
-      const max = Math.max(r, g, b), min = Math.min(r, g, b);
-      const sat = max === 0 ? 0 : (max - min) / max;
-      // 붉은 쪽으로 치우친 색은 채도가 낮아야 한다
-      if (r >= g && r >= b) expect(sat).toBeLessThan(0.3);
-      expect(sat).toBeLessThan(0.75);
-    }
-  });
-
-  it('항성은 색온도마다 색이 다르고, 가운데가 가장 밝다', () => {
-    const lum = (f: Frame, x: number, y: number) => f.data[(y * f.w + x) * 4] + f.data[(y * f.w + x) * 4 + 1] + f.data[(y * f.w + x) * 4 + 2];
-    const arts = [0, 1, 2].map((c) => starArt(6, c, 1).frame(0));
-    for (const f of arts) {
-      const c = (f.w - 1) / 2;
-      expect(lum(f, c, c)).toBeGreaterThan(lum(f, c + 6, c));
-      expect(f.data[(c * f.w + c + 9) * 4 + 3] === 0 || lum(f, c + 9, c) < lum(f, c + 5, c)).toBe(true); // 코로나는 표면보다 어둡다
-    }
-    const blueness = arts.map((f) => {
-      let r = 0, b = 0;
-      for (let k = 0; k < f.data.length; k += 4) if (f.data[k + 3]) { r += f.data[k]; b += f.data[k + 2]; }
-      return b / r;
-    });
-    expect(blueness[0]).toBeGreaterThan(blueness[1]);
-    expect(blueness[1]).toBeGreaterThan(blueness[2]);
   });
 
   it('하늘은 눈에 덜 띈다: 대부분 비어 있고, 별을 뺀 천체의 밝기는 놀이 요소보다 낮다', () => {
@@ -247,11 +191,8 @@ describe('도트 그림', () => {
 });
 
 describe('움직임: 자전, 공전, 회전, 반짝임', () => {
-  it('자전: 행성의 윤곽은 그대로이고 표면 무늬만 옆으로 흐른다. 한 바퀴 돌면 처음으로 돌아온다', () => {
-    const a = planetArt(18, PLANET_PALS[0], 'gas', 3, false);
-    const f0 = a.frame(0), f6 = a.frame(6);
-    expect(mask(f6)).toBe(mask(f0));
-    expect(Array.from(f6.data)).not.toEqual(Array.from(f0.data));
+  it('자전: 자기 시계로 장이 넘어가고, 한 바퀴 돌면 처음으로 돌아온다', () => {
+    const a = galaxyArt(18, GALAXY, 3);
     const p = { art: a, spin: 20, a: 0, b: 0, orbit: 0, phase: 0 };
     expect(partPose(p, 0).frame).toBe(0);
     expect(partPose(p, 5).frame).toBe(a.frames / 4);
@@ -259,40 +200,13 @@ describe('움직임: 자전, 공전, 회전, 반짝임', () => {
     expect(partPose(p, 20 * 7 + 5).frame).toBe(a.frames / 4);
   });
 
-  it('공전: 위성·행성은 타원 궤도를 주기마다 한 바퀴 돌고, 위쪽 절반에서는 중심 천체의 뒤로 간다', () => {
-    const moon = { art: planetArt(2, PLANET_PALS[2], 'rock', 1, false, 12), spin: 9, a: 30, b: 10, orbit: 12, phase: 0 };
+  it('공전: 조각은 타원 궤도를 주기마다 한 바퀴 돌고, 위쪽 절반에서는 중심의 뒤로 간다', () => {
+    const moon = { art: sparkleArt(2, 0), spin: 9, a: 30, b: 10, orbit: 12, phase: 0 };
     expect(partPose(moon, 0)).toMatchObject({ dx: 30, dy: 0 });
     expect(partPose(moon, 3)).toMatchObject({ dx: 0, dy: 10, behind: false });
     expect(partPose(moon, 6)).toMatchObject({ dx: -30, dy: 0 });
     expect(partPose(moon, 9)).toMatchObject({ dx: 0, dy: -10, behind: true });
     expect(partPose(moon, 12)).toMatchObject({ dx: 30, dy: 0 });
-  });
-
-  it('항성계와 위성계: 바깥 궤도일수록 주기가 길다 (케플러: 주기 ∝ 반지름^1.5)', () => {
-    let checked = 0;
-    for (const b of cosmos.bodies) {
-      const orbiters = b.parts.filter((p) => p.a > 0 && p.orbit > 0);
-      if (b.kind !== 'system' && b.kind !== 'planet') continue;
-      for (let k = 1; k < orbiters.length; k++) {
-        expect(orbiters[k].a).toBeGreaterThan(orbiters[k - 1].a);
-        expect(orbiters[k].orbit).toBeGreaterThan(orbiters[k - 1].orbit);
-        expect(orbiters[k].orbit / orbiters[k - 1].orbit).toBeCloseTo((orbiters[k].a / orbiters[k - 1].a) ** 1.5, 6);
-        checked++;
-      }
-    }
-    expect(checked).toBeGreaterThan(5);
-  });
-
-  it('겹쳐 그리기: 뒤쪽 궤도의 행성은 항성에 가려지고 앞쪽 궤도의 행성은 항성 위에 그려진다', () => {
-    const star = starArt(6, 1, 1), planet = planetArt(2, PLANET_PALS[0], 'gas', 1, false, 12);
-    const body = { kind: 'system' as const, layer: 3, x: 0, y: 0, w: 41, h: 41, life: 0, lifePhase: 0, parts: [{ art: star, spin: 2, a: 0, b: 0, orbit: 0, phase: 0 }, { art: planet, spin: 9, a: 4, b: 2, orbit: 8, phase: 0 }] };
-    const pc = colors(planet.frame(0));
-    const has = (f: Frame) => [...colors(f)].some((c) => pc.has(c));
-    // τ = 2 (주기의 1/4): 아래쪽(앞) → 항성 표면 위에 행성이 보인다. τ = 6: 위쪽(뒤) → 항성 표면에 가려 보이지 않는다
-    expect(partPose(body.parts[1], 2)).toMatchObject({ dx: 0, dy: 2, behind: false });
-    expect(has(bodyFrame(body, 2))).toBe(true);
-    expect(partPose(body.parts[1], 6)).toMatchObject({ dx: 0, dy: -2, behind: true });
-    expect(has(bodyFrame(body, 6))).toBe(false);
   });
 
   it('은하와 성운은 통째로 돈다: 장마다 그림이 다르고, 도트 수는 거의 같다', () => {
@@ -346,7 +260,7 @@ describe('천체의 시계는 그 자리의 시간장을 따른다', () => {
   });
 
   it('블랙홀 가까이의 천체는 거의 멈춘다. 주인공이 깊이 들어가 있으면 먼 곳의 천체가 빨라진다 (주인공 기준)', () => {
-    const s = level(15), hole = s.level.holes![0];
+    const s = level(15), hole = s.level.masses![0];
     const far: [number, number] = [2.5, 10], deep: [number, number] = [hole.pos[0] - 1.9, hole.pos[1]];
     const nearHorizon = clockRate(lapseAt(s, ...deep), lapseAt(s, ...far));
     expect(nearHorizon).toBeLessThan(0.2);
@@ -435,7 +349,7 @@ describe('천체의 시계는 그 자리의 시간장을 따른다', () => {
 describe('화면에 그리기', () => {
   it('최근접: 화면 픽셀에는 그 픽셀의 (U, V) 자리의 도트가 그대로 온다 (섞지 않는다). 평탄한 곳에서는 도트 하나가 정사각형', () => {
     const view = fullView();
-    const b = cosmos.bodies.find((o) => o.kind === 'planet' && o.layer === 4)!;
+    const b = cosmos.bodies.find((o) => o.kind === 'galaxy' && o.layer >= 3)!;
     const w = 150, h = 150, scale = 60; // 텍셀 하나 = 3픽셀
     const x0 = b.x / COSMOS_TEXELS, y0 = b.y / COSMOS_TEXELS;
     const out = new Uint32Array(w * h);

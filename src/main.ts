@@ -10,12 +10,10 @@ import { blendState, capturePose, type Pose } from './render/interp';
 import { pixelScale } from './render/pixel';
 import { Renderer, selectCols, viewCamera, type ViewOpts } from './render/renderer';
 import { DT } from './sim/constants';
-import { createState, step } from './sim/sim';
-import type { State } from './sim/types';
+import { createState, step, stepAfterFail } from './sim/sim';
+import type { Level, State } from './sim/types';
 
-const SAVE_KEY = 'relativity-apple.cleared';
-/** 실패 후 자동 재시작까지(초) */
-const FAIL_RESTART = 0.8;
+const SAVE_KEY = 'relativity-apple.cleared.v2';
 /** 클리어 후 다음 레벨까지(초) */
 const WIN_NEXT = 0.9;
 
@@ -117,7 +115,7 @@ const input = new InputState(canvas, {
     if (code === 'KeyM') sfx.toggleMute();
     else if (code === 'Space') {
       setPaused(!paused);
-      if (state.status === 'playing') sfx.play(paused ? 'pause' : 'resume');
+      if (state.status !== 'won') sfx.play(paused ? 'pause' : 'resume');
     }
     else if (code === 'KeyR') startLevel(levelIndex);
     else if (code === 'Escape') {
@@ -153,7 +151,14 @@ const input = new InputState(canvas, {
 });
 
 function failText(s: State) {
-  return s.failReason === 'patrol' ? '부딪혔다' : s.failReason === 'starved' ? '굶어서 흩어졌다' : '사과가 썩었다';
+  switch (s.failReason) {
+    case 'swallowed': return '블랙홀에 삼켜졌다';
+    case 'burned': return '사과가 불탔다';
+    case 'crushed': return '사과가 부서졌다';
+    case 'lost': return '사과가 블랙홀에 삼켜졌다';
+    case 'starved': return '굶어서 흩어졌다';
+    default: return '사과가 썩었다';
+  }
 }
 
 /** 재개 뒤 정지 중에 옮긴 카메라를 미끄러지듯 원래 자리로 돌린다 */
@@ -174,13 +179,15 @@ function update(dt: number) {
   clock += dt;
   if (mode !== 'play') return;
   returnCamera(dt);
-  if (state.status === 'playing') {
+  // 게임 오버 뒤에도 세계는 멈추지 않는다 (R 을 누를 때까지)
+  if (state.status !== 'won') {
     if (paused) return;
     acc += Math.min(dt, 0.1);
-    while (acc >= DT && state.status === 'playing') {
+    while (acc >= DT && (state.status as State['status']) !== 'won') {
       prevPose = capturePose(state);
       const before = snapshot(state);
-      step(state, input.take());
+      if (state.status === 'playing') step(state, input.take());
+      else stepAfterFail(state, input.take());
       renderer.stepped(state);
       for (const e of diffEvents(before, state)) sfx.play(e);
       acc -= DT;
@@ -191,11 +198,10 @@ function update(dt: number) {
     }
     return;
   }
-  // 실패: 짧게 표시 후 자동 재시작 / 클리어: 다음 레벨
+  // 클리어: 잠시 뒤 다음 레벨
   endTimer += dt;
   renderer.idle(state, dt);
-  if (state.status === 'failed' && endTimer >= FAIL_RESTART) startLevel(levelIndex);
-  else if (state.status === 'won' && endTimer >= WIN_NEXT) {
+  if (endTimer >= WIN_NEXT) {
     if (levelIndex + 1 < LEVELS.length) startLevel(levelIndex + 1);
     else {
       mode = 'select';
@@ -210,7 +216,7 @@ function render() {
     return;
   }
   const view: ViewOpts = {
-    paused: paused && state.status === 'playing',
+    paused: paused && state.status !== 'won',
     panX,
     panY,
     zoom,
@@ -222,7 +228,7 @@ function render() {
     clock,
   };
   // 실시간 진행 중에는 직전 스텝과 현재 스텝 사이를 섞어 그린다
-  const smooth = auto && !paused && state.status === 'playing';
+  const smooth = auto && !paused && state.status !== 'won';
   const shown = smooth ? blendState(state, prevPose, acc / DT) : state;
   drawnHero = [shown.hero.x, shown.hero.y];
   renderer.draw(shown, view);
@@ -275,6 +281,12 @@ requestAnimationFrame(frame);
     startLevel(i);
     replayInputs = inputs ?? null;
   },
+  /** 레벨 목록에 없는 레벨을 띄운다 (개발 중인 배치·그림 확인용) */
+  load(level: Level) {
+    startLevel(levelIndex);
+    state = createState(level);
+    renderer.reset(state);
+  },
   pause: setPaused,
   select() {
     mode = 'select';
@@ -296,11 +308,16 @@ requestAnimationFrame(frame);
     }
     return state.status;
   },
-  /** 영상 캡처용: 수동 진행 중 화면 시계와 카메라 복귀(레벨이 끝난 뒤에는 끝난 뒤의 애니메이션)만 dt초 진행 */
+  /** 영상 캡처용: 수동 진행 중 화면 시계와 카메라 복귀(레벨이 끝난 뒤에는 끝난 뒤의 모습)만 dt초 진행 */
   tick(dt: number) {
     clock += dt;
     returnCamera(dt);
-    if (mode === 'play' && state.status !== 'playing') renderer.idle(state, dt);
+    if (mode !== 'play') return;
+    if (state.status === 'won') renderer.idle(state, dt);
+    else if (state.status === 'failed') for (let n = Math.round(dt / DT); n > 0; n--) {
+      stepAfterFail(state, { dx: 0, dy: 0 });
+      renderer.stepped(state);
+    }
   },
   solutionLength() {
     return replaySource().length;

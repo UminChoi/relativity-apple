@@ -87,7 +87,7 @@ if (!(x1 > x0 + 0.5)) errors.push('hero did not move with KeyD');
 if (!(pausedFlag && x2 === x3)) errors.push('pause did not freeze the hero');
 if (!(x4 > x3 + 0.3)) errors.push('held key not applied on resume');
 
-// 조작·진행 확인: R 재시작, [ ] 레벨 이동, Esc 레벨 선택, 실패 0.8초 뒤 자동 재시작, 저장 내용
+// 조작·진행 확인: R 재시작, [ ] 레벨 이동, Esc 레벨 선택, 실패하면 R 을 누를 때까지 멈춤, 저장 내용
 const st = () => g(() => ({ mode: window.__game.mode, level: window.__game.state.level.id, steps: window.__game.state.steps, status: window.__game.state.status, x: window.__game.state.hero.x }));
 const check = (ok, msg) => { if (!ok) errors.push(msg); console.log(`${ok ? 'ok  ' : 'FAIL'} ${msg}`); };
 await g(() => { window.__game.start(0); window.__game.setAuto(true); });
@@ -112,9 +112,11 @@ await g(() => { window.__game.state.fruits[0].fresh = 0.05; });
 await page.waitForTimeout(250);
 const failed = await st();
 await shot('zz-failed');
-await page.waitForTimeout(1000);
+await page.waitForTimeout(1800);
 const again = await st();
-check(failed.status === 'failed' && again.status === 'playing' && again.level === 2, `실패 표시 후 자동 재시작 (${failed.status} → ${again.status})`);
+await page.keyboard.press('KeyR');
+const revived = await st();
+check(failed.status === 'failed' && again.status === 'failed' && again.steps > failed.steps + 60 && revived.status === 'playing' && revived.level === 2, `실패해도 세계는 계속 흐르고 R 로만 재시작 (${failed.status} → ${again.status} → R → ${revived.status})`);
 const saved = await g(() => Object.fromEntries(Object.entries(localStorage)));
 const savedKeys = Object.keys(saved);
 let savedOk = savedKeys.length === 1;

@@ -4,13 +4,12 @@
 //   N(x)    : lapse. 좌표시간 dt 동안 그 자리에 있는 것의 고유시간이 N dt 만큼 흐른다. 시간 배율 T(x)가 곧 N(x)다.
 //   g_ij(x) : 공간 계량 텐서. 좌표 변위 dx 의 고유 길이는 √(g_ij dx^i dx^j) 다.
 //             공간 밀도 S(x)는 등방 계량 g_ij = S² δ_ij 를 정한다 (밀도가 높을수록 같은 타일 안에 고유 길이가 더 많이 들어 있다).
-// 주인공과 상자는 고유 길이로 잰 크기가 일정하고, 주인공은 고유 길이로 잰 속도가 일정하다.
+// 주인공과 사과는 고유 길이로 잰 크기가 일정하고, 주인공은 고유 길이로 잰 속도가 일정하다.
 // 그래서 타일 좌표로는 밀도가 높은 곳에서 작아지고 느려진다 (기획서의 "크기 = 기준 / S", "속도 = 5 / S").
 //
 // 텐서 연산(노름, 행렬식, 역)은 등방이 아닌 대칭 텐서에도 성립하게 써 두었다. 시뮬레이션과 화면은 장을 이 파일을 통해서만 읽는다.
 import { DT, HERO_SPEED, LIGHT_SPEED } from './constants';
-import { spaceAt, timeAt } from './field';
-import type { State } from './types';
+import { spaceAt, timeAt, type SpaceField, type TimeField } from './field';
 
 /** 2차원 대칭 (0,2) 텐서 g_ij */
 export interface Sym2 {
@@ -19,15 +18,15 @@ export interface Sym2 {
   yy: number;
 }
 
-type FieldState = Pick<State, 'timeSrc' | 'spaceSrc' | 'level'>;
+type FieldState = TimeField & SpaceField;
 
 /** lapse N(x, y) */
-export function lapseAt(state: Pick<State, 'timeSrc' | 'level'>, x: number, y: number): number {
+export function lapseAt(state: TimeField, x: number, y: number): number {
   return timeAt(state, x, y);
 }
 
 /** 공간 계량 텐서 g_ij(x, y) = S² δ_ij */
-export function metricAt(state: Pick<State, 'spaceSrc' | 'level'>, x: number, y: number): Sym2 {
+export function metricAt(state: SpaceField, x: number, y: number): Sym2 {
   const S = spaceAt(state, x, y);
   const q = S * S;
   return { xx: q, xy: 0, yy: q };
@@ -86,7 +85,7 @@ export function properTime(N: number, g: Sym2, dt: number, dx = 0, dy = 0, c = L
 }
 
 /** 주인공의 고유시간 dτ 가 흐르는 동안의 좌표시간 dt = dτ / N(주인공) */
-export function coordTimeStep(state: Pick<State, 'timeSrc' | 'level'>, heroX: number, heroY: number, dTau = DT): number {
+export function coordTimeStep(state: TimeField, heroX: number, heroY: number, dTau = DT): number {
   return dTau / lapseAt(state, heroX, heroY);
 }
 
@@ -95,19 +94,13 @@ export function properTimeAt(state: FieldState, x: number, y: number, dt: number
   return properTime(lapseAt(state, x, y), metricAt(state, x, y), dt);
 }
 
-/** 한 스텝(주인공 고유시간 DT) 동안 주인공의 좌표 변위. 방향은 입력 (ux, uy), 고유 속력은 HERO_SPEED. */
-export function heroStep(state: Pick<State, 'spaceSrc' | 'level'>, x: number, y: number, ux: number, uy: number): [number, number] {
-  const [vx, vy] = coordVelocity(metricAt(state, x, y), ux, uy, HERO_SPEED);
-  return [vx * DT, vy * DT];
-}
-
 // ---------- 경로 적분 ----------
 
 /** 직선 좌표 경로를 나누는 간격 (타일) */
 const PATH_STEP = 0.05;
 
 /** 직선 좌표 경로 a → b 를 따라 f(x, y, dℓ) 를 더한다. dℓ 은 그 구간의 고유 길이 √(g_ij dx^i dx^j). (중점 구적) */
-function alongLine(state: Pick<State, 'spaceSrc' | 'level'>, ax: number, ay: number, bx: number, by: number, f: (x: number, y: number, dl: number) => number): number {
+function alongLine(state: SpaceField, ax: number, ay: number, bx: number, by: number, f: (x: number, y: number, dl: number) => number): number {
   const len = Math.hypot(bx - ax, by - ay);
   if (len === 0) return 0;
   const n = Math.max(1, Math.ceil(len / PATH_STEP));
@@ -121,12 +114,12 @@ function alongLine(state: Pick<State, 'spaceSrc' | 'level'>, ax: number, ay: num
 }
 
 /** 고유 길이 ∫ √(g_ij dx^i dx^j) */
-export function properLength(state: Pick<State, 'spaceSrc' | 'level'>, ax: number, ay: number, bx: number, by: number): number {
+export function properLength(state: SpaceField, ax: number, ay: number, bx: number, by: number): number {
   return alongLine(state, ax, ay, bx, by, (_x, _y, dl) => dl);
 }
 
 /** 주인공이 a → b 를 걸어가는 데 드는 주인공 고유시간 ∫ dℓ / v */
-export function travelTime(state: Pick<State, 'spaceSrc' | 'level'>, ax: number, ay: number, bx: number, by: number): number {
+export function travelTime(state: SpaceField, ax: number, ay: number, bx: number, by: number): number {
   return properLength(state, ax, ay, bx, by) / HERO_SPEED;
 }
 

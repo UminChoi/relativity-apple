@@ -1,6 +1,10 @@
 // 시간 배율 T와 공간 밀도 S의 연속 장 계산. 시뮬레이션과 화면이 같은 함수를 쓴다.
-import { HOLE_U_MAX, S_MAX, S_MIN, T_MAX, T_MIN } from './constants';
-import type { HoleDef, Level, SourceDef, SourceState, State } from './types';
+import { MASS_LOG_S_MAX, MASS_LOG_T_MIN, S_MAX, S_MIN, T_MAX, T_MIN } from './constants';
+import type { Mass, MassDef, SourceDef, SourceState, State } from './types';
+
+/** 시간장·공간장을 읽는 데 필요한 상태의 부분 */
+export type TimeField = Pick<State, 'timeSrc' | 'masses'>;
+export type SpaceField = Pick<State, 'spaceSrc' | 'masses'>;
 
 export function smoothstep(x: number): number {
   if (x <= 0) return 0;
@@ -44,72 +48,51 @@ const LOG_S_MAX = Math.log2(S_MAX);
 
 const clamp = (v: number, lo: number, hi: number) => (v < lo ? lo : v > hi ? hi : v);
 
-// ---------- 블랙홀 ----------
+// ---------- 질량체 ----------
 
 /**
- * 블랙홀 하나의 퍼텐셜 u(x, y) = horizon / ρ. inner 바깥에서는 outer 까지 smoothstep 으로 0 이 된다.
- * 중심(ρ = 0)에서는 무한대가 되므로 호출하는 쪽에서 HOLE_U_MAX 로 자른다.
+ * 질량체의 영향의 세기 (0~1): 표면과 그 안쪽에서 1, 바깥으로 reach 에 걸쳐 (1 − t)² 로 줄어 0 이 된다.
+ * 표면 가까이에서 가파르고 멀수록 완만하며, 끝에서 기울기까지 0 이라 경계가 보이지 않는다.
+ * 시간·공간·중력이 모두 이 한 곡선을 따른다.
  */
-export function holePotential(def: HoleDef, x: number, y: number): number {
-  const rho = Math.hypot(x - def.pos[0], y - def.pos[1]);
-  if (rho >= def.outer) return 0;
-  const u = def.horizon / rho;
-  if (rho <= def.inner) return u;
-  return u * (1 - smoothstep((rho - def.inner) / (def.outer - def.inner)));
+export function massWeight(def: Pick<MassDef, 'radius' | 'reach'>, dist: number): number {
+  const t = (dist - def.radius) / def.reach;
+  return t <= 0 ? 1 : t >= 1 ? 0 : (1 - t) * (1 - t);
 }
 
-/** 모든 블랙홀의 퍼텐셜 합, 0 ~ HOLE_U_MAX. 지평선(u = 1)에 닿기 전에 자르므로 N 은 0 이 되지 않고 S 는 발산하지 않는다. */
-export function holeU(level: Pick<Level, 'holes'>, x: number, y: number): number {
-  const holes = level.holes;
-  if (!holes || holes.length === 0) return 0;
-  let u = 0;
-  for (const h of holes) u += holePotential(h, x, y);
-  return u < HOLE_U_MAX ? u : HOLE_U_MAX;
-}
-
-/** 블랙홀이 더하는 log2 N = log2((1−u)/(1+u)) */
-const holeTimeLog2 = (u: number) => Math.log2((1 - u) / (1 + u));
-/** 블랙홀이 더하는 log2 S = 2 log2(1+u) */
-const holeSpaceLog2 = (u: number) => 2 * Math.log2(1 + u);
-
-/** 이 레벨에서 T 와 S 가 가질 수 있는 범위. 블랙홀이 없으면 기획서의 0.25~4, 0.5~2. */
-export function fieldBounds(level: Pick<Level, 'holes'>): { tMin: number; tMax: number; sMin: number; sMax: number } {
-  const hole = !!level.holes && level.holes.length > 0;
-  return {
-    tMin: T_MIN * (hole ? (1 - HOLE_U_MAX) / (1 + HOLE_U_MAX) : 1),
-    tMax: T_MAX,
-    sMin: S_MIN,
-    sMax: S_MAX * (hole ? (1 + HOLE_U_MAX) * (1 + HOLE_U_MAX) : 1),
-  };
-}
+/** 지금 이 질량체가 (x, y) 에 미치는 영향의 세기 (0~1). 삼켜지는 동안 약해진다 */
+export const massInfluence = (m: Pick<Mass, 'def' | 'x' | 'y' | 'scale'>, x: number, y: number): number => {
+  // 화면의 칸마다 질량체 수만큼 불린다: 먼 것은 제곱근 없이 거르고, 느린 Math.hypot 대신 제곱근을 쓴다
+  const dx = x - m.x, dy = y - m.y, d2 = dx * dx + dy * dy, far = m.def.radius + m.def.reach;
+  return d2 >= far * far ? 0 : m.scale * massWeight(m.def, Math.sqrt(d2));
+};
+/** 지금 표면의 반지름: 다른 질량체 곁의 빽빽한 공간에서는 주인공·사과처럼 작아진다. 자기가 만드는 장의 모양은 그대로다 */
+export const massRadius = (m: Pick<Mass, 'def' | 'scale' | 'fit'>): number => m.def.radius * m.scale * m.fit;
 
 /** log2 T(x, y) */
-export function timeLog2At(state: Pick<State, 'timeSrc' | 'level'>, x: number, y: number): number {
-  const l = clamp(sumLog2(state.timeSrc, x, y), LOG_T_MIN, LOG_T_MAX);
-  const u = holeU(state.level, x, y);
-  return u > 0 ? l + holeTimeLog2(u) : l;
+export function timeLog2At(state: TimeField, x: number, y: number): number {
+  let l = clamp(sumLog2(state.timeSrc, x, y), LOG_T_MIN, LOG_T_MAX);
+  for (const m of state.masses) {
+    const w = massInfluence(m, x, y);
+    if (w > 0) l += Math.log2(m.def.slow) * w;
+  }
+  return l < MASS_LOG_T_MIN ? MASS_LOG_T_MIN : l;
 }
 
 /** log2 S(x, y) */
-export function spaceLog2At(state: Pick<State, 'spaceSrc' | 'level'>, x: number, y: number): number {
-  const l = clamp(sumLog2(state.spaceSrc, x, y), LOG_S_MIN, LOG_S_MAX);
-  const u = holeU(state.level, x, y);
-  return u > 0 ? l + holeSpaceLog2(u) : l;
+export function spaceLog2At(state: SpaceField, x: number, y: number): number {
+  let l = clamp(sumLog2(state.spaceSrc, x, y), LOG_S_MIN, LOG_S_MAX);
+  for (const m of state.masses) {
+    const w = massInfluence(m, x, y);
+    if (w > 0) l += Math.log2(m.def.dense) * w;
+  }
+  return l > MASS_LOG_S_MAX ? MASS_LOG_S_MAX : l;
 }
 
-/** 시간 배율 T(x, y), 0.25 ~ 4 (블랙홀이 있으면 그 아래로도 내려간다) */
-export function timeAt(state: Pick<State, 'timeSrc' | 'level'>, x: number, y: number): number {
-  return Math.pow(2, timeLog2At(state, x, y));
-}
+/** 시간 배율 T(x, y) */
+export const timeAt = (state: TimeField, x: number, y: number): number => Math.pow(2, timeLog2At(state, x, y));
 
-/** 공간 밀도 S(x, y), 0.5 ~ 2 (블랙홀이 있으면 그 위로도 올라간다) */
-export function spaceAt(state: Pick<State, 'spaceSrc' | 'level'>, x: number, y: number): number {
-  return Math.pow(2, spaceLog2At(state, x, y));
-}
+/** 공간 밀도 S(x, y) */
+export const spaceAt = (state: SpaceField, x: number, y: number): number => Math.pow(2, spaceLog2At(state, x, y));
 
-export function makeSourceStates(defs: SourceDef[]): SourceState[] {
-  return defs.map((def) => {
-    const l = Math.log2(def.strength);
-    return { def, cur: l, from: l, to: l, t: 0 };
-  });
-}
+export const makeSourceStates = (defs: SourceDef[] = []): SourceState[] => defs.map((def) => ({ def, cur: Math.log2(def.strength) }));

@@ -1,7 +1,7 @@
 // 떠다니는 입자(시간의 흐름을 보여 주는 흰 점)는 별똥별처럼 가끔 하나씩(COUNT 개 이하) 나타나 짧게 지나가고 사라진다.
 // 맵 안에 갇혀 있지 않다: 화면 전체(네 귀퉁이, 맵 밖의 열린 공간, 경계벽 너머)에 고르게 생긴다. 하늘의 별도 화면 전체에 있다.
 import { describe, expect, it } from 'vitest';
-import { LEVELS } from '../src/levels/levels';
+import { fieldState as level } from './fixtures/fields';
 import { levelCamera, toWorld } from '../src/render/camera';
 import { bodyAt, COSMOS_SIZE, COSMOS_TEXELS, locateBodies, makeCosmos, makeView } from '../src/render/cosmos';
 import { HeroGridSolver, screenCoords } from '../src/render/grid';
@@ -10,7 +10,6 @@ import { DT } from '../src/sim/constants';
 import { lapseAt } from '../src/sim/metric';
 import { createState } from '../src/sim/sim';
 
-const level = (id: number) => createState(LEVELS.find((l) => l.id === id)!);
 const W = 1280, H = 720;
 const IDS = [1, 3, 6, 12, 15];
 /** 화면에 보이는 월드 범위 */

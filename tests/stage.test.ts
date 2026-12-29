@@ -1,5 +1,6 @@
 // 열린 무대: 맵 전체가 보이는 카메라, 맵 밖의 열린 공간과 보이지 않는 경계벽, 화면 밖 표시
 import { describe, expect, it } from 'vitest';
+import { fieldLevel } from './fixtures/fields';
 import { LEVELS } from '../src/levels/levels';
 import { followCamera, levelCamera, stageCamera, toScreen } from '../src/render/camera';
 import { EDGE_INSET, EDGE_TOP_EXTRA, edgeMark } from '../src/render/offscreen';
@@ -33,9 +34,9 @@ describe('무대와 카메라', () => {
     }
   });
 
-  it('주인공을 따라가는 레벨은 블랙홀(15) 하나뿐이다. 나머지는 모두 맵 전체가 보이는 카메라를 쓴다', () => {
-    expect(LEVELS.filter(followsHero).map((l) => l.id)).toEqual([15]);
-    for (const lv of LEVELS) {
+  it("게임의 레벨은 모두 맵 전체가 보이는 카메라를 쓴다. camera: 'follow' 인 레벨만 주인공을 따라간다", () => {
+    expect(LEVELS.filter(followsHero)).toEqual([]);
+    for (const lv of [...LEVELS, fieldLevel(15)]) {
       const s = createState(lv);
       const cam = levelCamera(s, 1280, 720);
       expect(cam).toEqual(followsHero(lv) ? followCamera(s, 1280, 720) : stageCamera(s, 1280, 720));
@@ -45,18 +46,15 @@ describe('무대와 카메라', () => {
   for (const lv of LEVELS.filter((l) => !followsHero(l))) {
     it(`레벨 ${lv.id}: 기본 상태(주인공 자리의 밀도 1)에서 맵 전체와 모든 요소가 화면 안에 있다`, () => {
       // 공간장을 뺀 상태와(언제나 밀도 1), 실제 시작 상태(주인공 자리의 밀도가 1 인 레벨) 둘 다 본다
-      const states = [createState({ ...lv, space: [] })];
+      const states = [createState({ ...lv, space: [], masses: [] })];
       const real = createState(lv);
       if (Math.abs(spaceAt(real, real.hero.x, real.hero.y) - 1) < 1e-6) states.push(real);
       expect(states.length).toBe(2); // 모든 레벨이 밀도 1 인 곳에서 시작한다
       for (const s of states) for (const [w, h] of SIZES) {
         const cam = stageCamera(s, w, h);
         const pts: [number, number][] = [[0, 0], [s.width, 0], [0, s.height], [s.width, s.height]];
-        for (const e of lv.entities) {
-          if (e.type === 'patrol') pts.push(...e.path);
-          else pts.push([e.x, e.y]);
-        }
-        for (const f of [...lv.time, ...lv.space]) pts.push([f.pos[0], f.pos[1]]);
+        for (const e of lv.entities) pts.push([e.x, e.y]);
+        for (const m of lv.masses ?? []) pts.push([m.pos[0], m.pos[1]]);
         for (const [x, y] of pts) {
           const [sx, sy] = toScreen(cam, w, h, x, y);
           expect(sx).toBeGreaterThanOrEqual(-1e-6);
@@ -78,7 +76,7 @@ describe('무대와 카메라', () => {
 
   it('16:9 화면에서는 무대가 화면에 꼭 맞는다 (가장 긴 레벨도 타일이 25픽셀 이상)', () => {
     for (const lv of LEVELS.filter((l) => !followsHero(l))) {
-      const s = createState({ ...lv, space: [] });
+      const s = createState({ ...lv, space: [], masses: [] });
       const st = stageOf(s.width, s.height);
       const cam = stageCamera(s, 1280, 720);
       expect(cam.scale).toBeCloseTo(1280 / (st.x1 - st.x0), 9);
@@ -88,8 +86,8 @@ describe('무대와 카메라', () => {
   });
 
   it('밀도가 변하면 주인공의 화면 위치를 고정점으로 S 배 확대·축소된다 (주인공의 화면상 크기는 그대로)', () => {
-    const lv = LEVELS.find((l) => l.id === 6)!;
-    const flat = createState({ ...lv, space: [] });
+    const lv = fieldLevel(6);
+    const flat = createState({ ...lv, space: [], masses: [] });
     const s = createState(lv);
     let seen = 0;
     for (const [x, y] of [[9.5, 4.5], [10.5, 4.5], [6, 4.5], [12, 3]]) {
@@ -159,34 +157,17 @@ describe('맵 밖의 열린 공간과 보이지 않는 경계벽', () => {
     }
   });
 
-  it('상자도 경계 너머로는 밀리지 않는다', () => {
-    const s = createState(open(14, 8, { entities: [{ type: 'player', x: 3, y: 4 }, { type: 'box', x: 5, y: 4, size: 0.8 }] }));
-    run(s, 1500, 1, 0);
-    expect(s.boxes[0].x + 0.4).toBeCloseTo(s.bounds.x1, 2);
-    expect(s.hero.x).toBeLessThan(s.boxes[0].x);
-  });
-
-  it("맵 가장자리의 'W' 벽과 균열은 맵 밖으로 이어진다: 밖으로 돌아서 지나갈 수 없다", () => {
-    const s = createState({ id: 99, name: 't', map: ['...W. .', '...#. .', '..... .', '...W. .'], time: [], space: [], entities: [{ type: 'player', x: 1, y: 2.5 }] });
+  it("맵 가장자리의 'W' 균열은 맵 밖으로 이어진다: 밖으로 돌아서 지나갈 수 없다", () => {
+    const s = createState({ id: 99, name: 't', map: ['...W..', '...#..', '......', '...W..'], entities: [{ type: 'player', x: 1, y: 2.5 }] });
     expect(tileChar(s, 3, 0)).toBe('#');
     expect(tileChar(s, 3, 1)).toBe('#');
     for (const j of [-1, -4, 4, 9]) {
-      expect(tileChar(s, 3, j)).toBe('#'); // 'W' 위아래로 벽이 이어진다
-      expect(tileChar(s, 5, j)).toBe(' '); // 균열도 이어진다
+      expect(tileChar(s, 3, j)).toBe('#');
       expect(tileChar(s, 4, j)).toBe('.');
       expect(tileChar(s, 2, j)).toBe('.');
     }
-    expect(tileChar(s, -2, 1)).toBe('.'); // 왼쪽 가장자리는 평범한 바닥이라 열려 있다
+    expect(tileChar(s, -2, 1)).toBe('.');
     expect(hitsWalls(s, rectAt(3.5, -3, 0.8))).toBe(true);
-  });
-
-  it('벽이 길을 막는 레벨: 맵 밖으로 돌아가도 벽·균열 너머로 갈 수 없다 (경계까지 이어져 있다)', () => {
-    // 레벨 6 의 가운데 벽(x = 10), 레벨 7 의 두 균열(x = 8, 18), 레벨 14 의 벽(x = 7)
-    for (const [id, col, kind] of [[6, 10, '#'], [7, 8, ' '], [7, 18, ' '], [14, 7, '#'], [11, 13, '#']] as [number, number, string][]) {
-      const s = createState(LEVELS.find((l) => l.id === id)!);
-      for (let j = s.bounds.y0; j < 0; j++) expect(tileChar(s, col, j)).toBe(kind);
-      for (let j = s.height; j < s.bounds.y1; j++) expect(tileChar(s, col, j)).toBe(kind);
-    }
   });
 });
 

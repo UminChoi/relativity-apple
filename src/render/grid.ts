@@ -13,7 +13,7 @@ import { inverse, metricAt } from '../sim/metric';
 import type { State } from '../sim/types';
 
 /** 격자를 푸는 범위는 주인공이 갈 수 있는 범위 전체(state.bounds: 맵과 그 바깥의 열린 공간)다 */
-type Space = Pick<State, 'spaceSrc' | 'level' | 'bounds'>;
+type Space = Pick<State, 'spaceSrc' | 'masses' | 'level' | 'bounds'>;
 
 /** 거리 함수를 푸는 격자의 간격 (타일) */
 export const GRID_STEP = 0.125;
@@ -185,7 +185,7 @@ export function sampleField(f: DistanceField, x: number, y: number): number {
 }
 
 /** 이 레벨에 공간 계량을 바꾸는 것이 있는가 (없으면 U = x, V = y 라 풀 필요가 없다) */
-export const spaceIsFlat = (state: Pick<State, 'spaceSrc' | 'level'>): boolean => state.spaceSrc.length === 0 && (state.level.holes?.length ?? 0) === 0;
+export const spaceIsFlat = (state: Pick<State, 'spaceSrc' | 'masses'>): boolean => state.spaceSrc.length === 0 && state.masses.length === 0;
 
 export interface SpaceGrid {
   /** 세로선의 거리 함수 U, 가로선의 거리 함수 V (평탄하면 null: U = x, V = y) */
@@ -267,7 +267,7 @@ export const heroGrid = (state: Space & Pick<State, 'hero'>, step = HERO_GRID_ST
 
 /**
  * 주인공 기준의 격자를 필요할 때만 다시 푼다.
- *  - 장이 바뀌면(스위치로 원천 세기가 바뀌는 동안 포함) 느림부터 다시 구한다.
+ *  - 장이 바뀌면(밀린 질량체가 미끄러지는 동안 포함) 느림부터 다시 구한다.
  *  - 주인공이 움직이면 거리 함수만 다시 푼다 (느림은 그대로). 이때는 QUICK_ROUNDS 바퀴만 훑는다 — 이 게임의 장에서는 두 바퀴면 끝까지 풀린다.
  *  - 주인공도 장도 그대로면: 바로 다음 한 번만 수렴을 확인하며 끝까지 풀고(혹시 덜 풀린 곳이 있으면 고친다), 그 뒤로는 아무것도 하지 않는다.
  */
@@ -328,5 +328,5 @@ export class HeroGridSolver {
 /** 격자 칸 번호: 같은 번호인 점들은 같은 두 격자선 사이에 있다. 이웃한 화면 픽셀의 번호가 다르면 그 사이로 격자선이 지난다. */
 export const gridCell = (value: number): number => Math.floor(value / GRID_SPACING + 1e-9);
 
-/** 격자가 달라졌는지 가리는 열쇠 (스위치로 원천 세기가 바뀌는 동안에는 스텝마다 달라진다) */
-export const gridKey = (state: Pick<State, 'spaceSrc' | 'level'>): string => `${state.level.id}:${state.spaceSrc.map((s) => s.cur.toFixed(6)).join(',')}`;
+/** 격자가 달라졌는지 가리는 열쇠 (밀린 질량체가 미끄러지는 동안에는 스텝마다 달라진다) */
+export const gridKey = (state: Pick<State, 'spaceSrc' | 'masses' | 'level'>): string => `${state.level.id}:${state.spaceSrc.map((s) => s.cur.toFixed(6)).join(',')}:${state.masses.map((m) => `${m.x.toFixed(5)},${m.y.toFixed(5)},${m.scale.toFixed(3)}`).join(';')}`;

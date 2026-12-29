@@ -2,7 +2,7 @@
 // 평탄한 곳에서는 그림 그대로(항등), 밀도 S 인 곳에서는 타일 하나에 20·S 텍셀이 들어간다(1 / S 로 눌려 보인다). 과장 계수는 없다.
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { LEVELS } from '../src/levels/levels';
+import { fieldState as level } from './fixtures/fields';
 import { coordsAt, gridCell, gridCoords, screenCoords, spaceGrid, spaceIsFlat } from '../src/render/grid';
 import { TILE_PX } from '../src/render/pixel';
 import { COSMOS_SIZE as SKY_SIZE, COSMOS_TEXELS as SKY_TEXELS } from '../src/render/cosmos';
@@ -11,7 +11,6 @@ import { createState } from '../src/sim/sim';
 
 /** 하늘 좌표 → 하늘 그림의 텍셀 번호 (되풀이) */
 const skyTexel = (coord: number): number => Math.floor(coord * SKY_TEXELS) & (SKY_SIZE - 1);
-const level = (id: number) => createState(LEVELS.find((l) => l.id === id)!);
 const CURVED = [6, 12, 14, 15];
 const quantile = (sorted: number[], p: number) => sorted[Math.floor(p * (sorted.length - 1))];
 /** 하늘 텍셀 좌표 (끊지 않은 값) */
@@ -80,7 +79,7 @@ describe('하늘의 좌표 변환', () => {
 
   it('블랙홀에 가까울수록 같은 그림이 더 작게 보인다 (타일당 텍셀 수가 S 를 따라 늘어난다)', () => {
     const s = level(15), g = spaceGrid(s);
-    const hole = s.level.holes![0];
+    const hole = s.level.masses![0];
     let prev = 0;
     for (const dist of [6, 4, 3, 2.2]) {
       const x = hole.pos[0] - dist, y = hole.pos[1], h = 0.05;
@@ -146,31 +145,24 @@ describe('렌더러에서의 하늘', () => {
   it('격자와 하늘이 같은 좌표(화면 픽셀마다의 U, V)를 쓴다', () => {
     expect(src.match(/screenCoords\(/g)!.length).toBe(1);
     const grid = src.slice(src.indexOf('private drawGrid'), src.indexOf('private updateCoords'));
-    const sky = src.slice(src.indexOf('private drawSky'), src.indexOf('private drawHoles') > 0 ? src.indexOf('private drawHoles') : undefined);
+    const sky = src.slice(src.indexOf('private drawSky')).split('\n  private ')[0];
     expect(grid).toContain('uv[p]');
     expect(sky).toMatch(/drawCosmos\(this\.cosmosView\.tex, uv, /);
     expect(sky).toMatch(/tickCosmos\(this\.cosmos, this\.cosmosView, uv, /);
     expect(grid).not.toContain('gridCoords(');
     expect(sky).not.toContain('spaceAt(');
   });
-  it('순서: 하늘(배경) → 격자 → 시간장(색조, 등고선) → 벽·균열 → 블랙홀 → 물체 → 값·UI. 두 장은 배경 바로 위, 다른 모든 것의 아래', () => {
-    const order = ['this.drawSky(', 'this.drawGrid(', 'this.drawTimeTint(', 'this.strokeContours(', 'this.drawParticles(', 'this.drawGround(', 'this.drawHoles(', 'this.drawSwitches(', 'this.drawDoors(', 'this.drawFruits(', 'this.drawBoxes(', 'this.drawHero(', 'this.drawTimers(', 'this.drawHud('];
+  it('순서: 하늘(배경) → 격자 → 시간장(색조, 등고선) → 균열 → 질량체 → 물체 → 값·UI. 두 장은 배경 바로 위, 다른 모든 것의 아래', () => {
+    const order = ['this.drawSky(', 'this.drawGrid(', 'this.drawTimeTint(', 'this.strokeContours(', 'this.drawParticles(', 'this.drawRifts(', 'this.drawMasses(', 'this.drawFruits(', 'this.drawHero(', 'this.drawTimers(', 'this.drawHud('];
     const at = order.map((name) => draw.indexOf(name));
     at.forEach((i, k) => {
       expect(i, order[k]).toBeGreaterThan(-1);
       if (k > 0) expect(i, `${order[k - 1]} → ${order[k]}`).toBeGreaterThan(at[k - 1]);
     });
     // 장을 그리는 것은 벽보다 뒤에 다시 나오지 않는다
-    const afterGround = draw.slice(draw.indexOf('this.drawGround('));
+    const afterGround = draw.slice(draw.indexOf('this.drawRifts('));
     for (const name of ['this.drawSky(', 'this.drawGrid(', 'this.drawTimeTint(', 'this.strokeContours(']) expect(afterGround, name).not.toContain(name);
     expect(draw).not.toContain('this.drawStars(');
-  });
-  it('바닥 타일은 그리지 않는다 (열린 공간): 벽과 균열만 그린다', () => {
-    const ground = src.slice(src.indexOf('private drawGround'), src.indexOf('private drawTimeTint'));
-    expect(ground).not.toContain('art.floor');
-    expect(ground).toContain('art.wall');
-    expect(ground).toContain('COLOR_RIFT');
-    expect(src).not.toContain('art.floor');
   });
   it('최근접 샘플링: 텍셀을 섞지 않고 그대로 가져온다 (Math.floor), 과장 계수 없음', () => {
     const cosmos = readFileSync(new URL('../src/render/cosmos.ts', import.meta.url), 'utf8');
@@ -179,7 +171,7 @@ describe('렌더러에서의 하늘', () => {
     expect(fn).toMatch(/Math\.floor\(uv\[p\] \* COSMOS_TEXELS\)/);
   });
   it('하늘의 시계는 주인공의 시간(animT)으로만 간다: 정지 중에는 멈추고, 천체마다 그 자리의 N / 주인공 자리의 N 을 곱한다', () => {
-    const sky = src.slice(src.indexOf('private drawSky'), src.indexOf('private drawHoles'));
+    const sky = src.slice(src.indexOf('private drawSky')).split('\n  private ')[0];
     expect(sky).toMatch(/this\.animT - this\.skyT/);
     expect(sky).toMatch(/lapseAt\(state, wx, wy\)/);
     expect(sky).toMatch(/lapseAt\(state, state\.hero\.x, state\.hero\.y\)/);

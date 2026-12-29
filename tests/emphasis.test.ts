@@ -122,7 +122,7 @@ describe('렌더러에서', () => {
     expect(draw).toMatch(/else this\.strokeContours\([^;]*, \[3, 4\], /);
     const labels = draw.slice(draw.lastIndexOf('if (view.paused) {'));
     for (const name of ['this.drawTimers(', 'this.labelContours(', 'this.drawMouseInfo(', 'this.drawPauseFrame(']) expect(labels).toContain(name);
-    expect(draw).toMatch(/if \(view\.paused\) this\.drawPatrolPaths\(/);
+    expect(draw).toMatch(/if \(view\.paused\) this\.drawPull\(/);
   });
 });
 

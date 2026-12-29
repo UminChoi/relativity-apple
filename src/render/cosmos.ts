@@ -1,4 +1,4 @@
-// 배경의 우주: 깊이가 다른 여러 겹의 천체(먼 성운·은하군, 은하, 성운, 행성, 항성계, 별)와 그 움직임.
+// 배경의 우주: 깊이가 다른 여러 겹의 천체(먼 성운·은하군, 은하, 성운, 별)와 그 움직임.
 //
 // 자리:   모든 천체는 격자와 같은 "고유 거리 좌표" (U, V) 위에 놓인다 (고유 거리 1 = 20텍셀). 화면의 한 픽셀에는
 //         그 픽셀의 (U, V) 자리에 있는 도트가 보인다. 그래서 어느 겹의 천체든 격자 칸과 똑같이 눌리고 휜다.
@@ -6,7 +6,9 @@
 //         (대기 원근). 가까운 겹이 먼 겹을 가린다. 시차(겹마다 다르게 미끄러지기)는 넣지 않는다 — 넣으면 격자와 어긋난다.
 // 움직임: 천체마다 자기 시계 τ 가 있다. 주인공의 시간 dt 동안 τ 는 dt × N(천체 자리) / N(주인공 자리) 만큼 간다
 //         (사과가 익고 썩는 것과 같은 규칙). 시간이 느린 곳의 천체는 느리게 돌고, 블랙홀 가까이에서는 거의 멈춘다. 곱하는 계수는 없다.
+// 항성·행성은 배경에 두지 않는다: 놀이에 쓰이는 질량체(항성, 중성자별)와 헷갈리지 않게.
 // 그림은 모두 절차적으로 만든 도트이고, 언제나 같은 우주가 만들어진다. DOM 에 의존하지 않는다 (테스트 가능).
+import { fbm, hash, noise2 } from './noise';
 import { BAYER4, TILE_PX } from './pixel';
 
 /** 고유 거리 1(평탄한 곳의 타일 하나)에 들어가는 텍셀 수 */
@@ -16,37 +18,7 @@ export const COSMOS_SIZE = 1024;
 
 type RGB = readonly [number, number, number];
 
-// ---------- 난수·잡음 ----------
-
-const hash = (x: number, y: number, k: number): number => {
-  let n = (Math.imul(x | 0, 374761393) + Math.imul(y | 0, 668265263) + Math.imul(k | 0, 2147483647)) | 0;
-  n = Math.imul(n ^ (n >>> 13), 1274126177);
-  return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
-};
 const bayerAt = (x: number, y: number) => (BAYER4[((y & 3) << 2) | (x & 3)] + 0.5) / 16;
-const smooth = (t: number) => t * t * (3 - 2 * t);
-
-/** 부드러운 잡음 (0~1) */
-function noise2(x: number, y: number, k: number): number {
-  const i = Math.floor(x), j = Math.floor(y);
-  const sx = smooth(x - i), sy = smooth(y - j);
-  const a = hash(i, j, k), b = hash(i + 1, j, k), c = hash(i, j + 1, k), d = hash(i + 1, j + 1, k);
-  return (a * (1 - sx) + b * sx) * (1 - sy) + (c * (1 - sx) + d * sx) * sy;
-}
-/** 두 겹을 더한 잡음 (0~1) */
-const fbm = (x: number, y: number, k: number) => 0.65 * noise2(x, y, k) + 0.35 * noise2(x * 2.3 + 11, y * 2.3 - 7, k + 31);
-/** 3차원 잡음 (0~1): 공 표면의 무늬에 쓴다 (경도를 한 바퀴 돌면 이어진다) */
-function noise3(x: number, y: number, z: number, k: number): number {
-  const i = Math.floor(x), j = Math.floor(y), l = Math.floor(z);
-  const sx = smooth(x - i), sy = smooth(y - j), sz = smooth(z - l);
-  const h = (a: number, b: number, c: number) => hash(a + c * 57, b + c * 113, k);
-  const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
-  return lerp(
-    lerp(lerp(h(i, j, l), h(i + 1, j, l), sx), lerp(h(i, j + 1, l), h(i + 1, j + 1, l), sx), sy),
-    lerp(lerp(h(i, j, l + 1), h(i + 1, j, l + 1), sx), lerp(h(i, j + 1, l + 1), h(i + 1, j + 1, l + 1), sx), sy),
-    sz,
-  );
-}
 
 // ---------- 도트 그림 ----------
 
@@ -83,21 +55,11 @@ function stamp(dst: Frame, src: Frame, ox: number, oy: number) {
   }
 }
 
-// 팔레트 (어두운 것 → 밝은 것, 5~7색). 사과(빨강)·상자(주황 갈색)와 헷갈리지 않게 채도와 명도를 낮춘 차가운 색 위주다.
-export const PLANET_PALS: readonly (readonly RGB[])[] = [
-  [[18, 26, 44], [34, 56, 84], [52, 92, 118], [86, 132, 150], [140, 176, 184], [196, 218, 216]], // 청록 가스
-  [[26, 22, 46], [50, 44, 86], [82, 72, 126], [118, 108, 160], [162, 152, 194], [208, 202, 226]], // 보라 가스
-  [[26, 28, 34], [48, 52, 62], [78, 84, 96], [112, 118, 130], [152, 158, 168], [198, 202, 208]], // 잿빛 암석
-  [[30, 30, 34], [58, 56, 58], [92, 88, 84], [128, 122, 112], [164, 158, 144], [204, 198, 184]], // 모래빛(채도 낮음)
-  [[20, 30, 48], [40, 66, 100], [70, 110, 150], [116, 158, 192], [170, 204, 226], [226, 240, 248]], // 얼음
-];
-/** 고리: 두 색 (몸의 6색과 합쳐 8색) */
-const RING_PAL: readonly RGB[] = [[92, 96, 114], [168, 170, 182]];
-/** 항성: 색온도별 (가장자리 → 중심), 그리고 코로나 세 단계 */
-const STAR_CLASSES: readonly { core: readonly RGB[]; corona: readonly RGB[] }[] = [
-  { core: [[120, 160, 255], [170, 200, 255], [220, 234, 255], [255, 255, 255]], corona: [[30, 44, 96], [52, 76, 150], [92, 124, 210]] }, // 청백색 (뜨거움)
-  { core: [[226, 210, 150], [244, 232, 184], [252, 246, 220], [255, 255, 255]], corona: [[60, 56, 52], [104, 96, 78], [160, 148, 110]] }, // 황백색
-  { core: [[170, 120, 110], [200, 150, 132], [226, 190, 170], [246, 228, 214]], corona: [[48, 36, 46], [78, 56, 64], [118, 84, 88]] }, // 붉은 왜성 (어둡고 채도 낮음)
+/** 별의 색온도별 (가장자리 → 중심) */
+const STAR_CORES: readonly (readonly RGB[])[] = [
+  [[120, 160, 255], [170, 200, 255], [220, 234, 255]], // 청백색 (뜨거움)
+  [[226, 210, 150], [244, 232, 184], [252, 246, 220]], // 황백색
+  [[170, 120, 110], [200, 150, 132], [226, 190, 170]], // 붉은 왜성 (어둡고 채도 낮음)
 ];
 const GALAXY_PALS: readonly (readonly RGB[])[] = [
   [[30, 28, 70], [58, 54, 120], [96, 90, 170], [146, 138, 214], [204, 196, 240], [250, 240, 214]],
@@ -123,93 +85,6 @@ export interface Art {
 function art(w: number, h: number, frames: number, make: (f: number) => Frame): Art {
   const cache: (Frame | undefined)[] = [];
   return { w, h, frames, frame: (f) => (cache[f] ??= make(f)), ready: (f) => cache[f] !== undefined };
-}
-
-/**
- * 행성·달: 왼쪽 위 앞에서 빛을 받는 공. 표면 무늬(가스 행성의 띠와 큰 점, 암석의 크레이터)는 경도·위도에 붙어 있어
- * 자전하면 옆으로 흘러간다. 빛이 닿지 않는 쪽은 그림자, 빛을 받는 가장자리는 대기의 밝은 테두리. 고리는 앞쪽만 몸을 가로지른다.
- */
-export function planetArt(r: number, pal: readonly RGB[], kind: 'gas' | 'rock', seed: number, ring: boolean, frames = 24): Art {
-  const half = ring ? Math.ceil(r * 2.15) + 1 : r + 1;
-  const hh = r + 1;
-  const w = half * 2 + 1, h = hh * 2 + 1;
-  return art(w, h, frames, (fi) => {
-    const f = blank(w, h);
-    const rot = (fi / frames) * Math.PI * 2;
-    const edge = r * r + r * 0.6;
-    const A = r * 2.1, B = Math.max(2, r * 0.34);
-    const ringAt = (dx: number, dy: number): RGB | null => {
-      const e = Math.sqrt((dx * dx) / (A * A) + (dy * dy) / (B * B));
-      if (e < 0.62 || e > 1 || (e > 0.8 && e < 0.845)) return null; // 고리 사이의 틈
-      return RING_PAL[(1 - Math.abs(e - 0.74) * 3.4) * 1.6 + bayerAt(dx + 64, dy + 64) * 0.7 >= 1 ? 1 : 0];
-    };
-    for (let dy = -hh; dy <= hh; dy++) for (let dx = -half; dx <= half; dx++) {
-      const x = dx + half, y = dy + hh;
-      const d2 = dx * dx + dy * dy;
-      const inBody = d2 <= edge;
-      if (ring) {
-        const rc = ringAt(dx, dy);
-        // 뒤쪽(위쪽) 고리는 몸에 가려지고, 앞쪽(아래쪽) 고리는 몸 위를 지난다
-        if (rc && (!inBody || dy > 0)) {
-          put(f, x, y, rc);
-          continue;
-        }
-      }
-      if (!inBody) continue;
-      const nx = dx / r, ny = dy / r, nz = Math.sqrt(Math.max(0, 1 - nx * nx - ny * ny));
-      const light = -0.52 * nx - 0.46 * ny + 0.72 * nz;
-      const lat = Math.asin(Math.max(-1, Math.min(1, ny))), lon = Math.atan2(nx, nz) + rot;
-      const cl = Math.cos(lat);
-      const px = Math.cos(lon) * cl, pz = Math.sin(lon) * cl; // 공 표면의 점 (자전하는 좌표)
-      let tex: number;
-      if (kind === 'gas') {
-        // 위도 띠가 조금씩 물결치고, 큰 점(폭풍) 하나가 함께 돈다
-        tex = 0.5 + 0.5 * Math.sin(lat * (5 + (seed % 3)) + 1.6 * (noise3(px * 2 + 5, ny * 3, pz * 2 + 5, seed) - 0.5) * 2);
-        const sl = Math.atan2(Math.sin(lon - 1.3), Math.cos(lon - 1.3));
-        if (sl * sl * 5 + (lat - 0.32) * (lat - 0.32) * 22 < 1) tex = 1;
-      } else {
-        // 크레이터와 바다: 잡음이 낮은 곳이 어둡게 패인다
-        const n = noise3(px * 2.6 + 9, ny * 2.6 + 9, pz * 2.6 + 9, seed);
-        tex = n < 0.36 ? 0.15 : n < 0.42 ? 0.95 : 0.55 + 0.3 * noise3(px * 6, ny * 6, pz * 6, seed + 5);
-      }
-      if (light < -0.08) {
-        put(f, x, y, pal[0]); // 그림자 면
-        continue;
-      }
-      const lit = Math.max(0, Math.min(1, 0.18 + 0.82 * light));
-      let c = shade(pal, lit * (0.62 + 0.38 * tex), x, y);
-      // 대기의 테두리: 빛을 받는 쪽 가장자리 한 줄
-      if (d2 > (r - 1) * (r - 1) && light > 0.12 && r >= 5) c = pal[pal.length - 1];
-      put(f, x, y, c);
-    }
-    return f;
-  });
-}
-
-/** 항성: 중심이 밝은 원반과, 일렁이는 코로나 (바깥으로 갈수록 성긴 점) */
-export function starArt(r: number, cls: number, seed: number, frames = 8): Art {
-  const { core, corona } = STAR_CLASSES[cls % STAR_CLASSES.length];
-  const R = Math.ceil(r * 2.4) + 1;
-  const w = R * 2 + 1;
-  return art(w, w, frames, (fi) => {
-    const f = blank(w, w);
-    for (let dy = -R; dy <= R; dy++) for (let dx = -R; dx <= R; dx++) {
-      const d = Math.hypot(dx, dy), x = dx + R, y = dy + R;
-      if (d <= r + 0.3) {
-        // 표면: 가장자리로 갈수록 어두워지고(주연 감광), 쌀알 무늬가 장마다 바뀐다
-        const g = noise2(dx * 0.9 + fi * 1.7, dy * 0.9 - fi * 1.1, seed);
-        put(f, x, y, shade(core, Math.sqrt(Math.max(0, 1 - (d / (r + 0.3)) ** 2)) * 0.85 + 0.2 * g, x, y));
-        continue;
-      }
-      if (d > R) continue;
-      const ang = Math.atan2(dy, dx);
-      const ray = 0.5 + 0.5 * Math.sin(ang * 6 + fi * ((Math.PI * 2) / frames) + 3 * noise2(ang * 2 + 20, fi * 0.9, seed + 3));
-      const v = (1 - (d - r) / (R - r)) ** 2 * (0.55 + 0.45 * ray);
-      const q = Math.floor(v * 3.2 + bayerAt(x, y) - 0.25);
-      if (q >= 1) put(f, x, y, corona[Math.min(2, q - 1)]);
-    }
-    return f;
-  });
 }
 
 /** 나선 은하: 기울어진 원반, 밝은 중심 팽대부, 두 개의 나선팔과 그 안쪽의 먼지띠, 팔을 따라 박힌 밝은 별. 통째로 돈다 */
@@ -325,7 +200,7 @@ export function nebulaArt(r: number, pal: { a: readonly RGB[]; b: readonly RGB[]
 
 /** 별: 밝기 등급에 따라 점 하나, 작은 십자, 광조가 뻗은 큰 십자. 반짝이며 광조 길이가 바뀐다 */
 export function sparkleArt(grade: number, cls: number, frames = 4): Art {
-  const core = STAR_CLASSES[cls % STAR_CLASSES.length].core;
+  const core = STAR_CORES[cls % STAR_CORES.length];
   const R = grade >= 3 ? 3 : grade === 2 ? 1 : 0;
   const w = R * 2 + 1;
   return art(w, w, frames, (fi) => {
@@ -343,7 +218,7 @@ export function sparkleArt(grade: number, cls: number, frames = 4): Art {
 
 // ---------- 천체 ----------
 
-export type Kind = 'backdrop' | 'sparkle' | 'galaxy' | 'nebula' | 'planet' | 'system';
+export type Kind = 'backdrop' | 'sparkle' | 'galaxy' | 'nebula';
 
 /** 한 그림 조각: 자기 축으로 도는 그림(주기 spin 초)이, 중심에서 a × b 타원 궤도를 주기 orbit 초로 돈다 (a = 0 이면 중심에 있다) */
 export interface Part {
@@ -447,41 +322,14 @@ function makeBody(li: number, ci: number, cj: number, cell: number): Body | null
     const t = rnd(2);
     // 겹이 가까울수록 같은 종류라도 그림 자체가 크다 (2: 먼, 3: 중간, 4: 가까운)
     const big = li - 2;
-    if (t < 0.3) {
+    if (t < 0.55) {
       kind = 'galaxy';
       const r = [7, 15, 34][big] + Math.floor(rnd(3) * [5, 9, 16][big]);
       parts.push(turning(galaxyArt(r, GALAXY_PALS[seed % 2], seed), 70 + rnd(4) * 50));
-    } else if (t < 0.5) {
+    } else {
       kind = 'nebula';
       const r = [11, 26, 60][big] + Math.floor(rnd(3) * [8, 16, 30][big]);
       parts.push(turning(nebulaArt(r, NEBULA_PALS[seed % 3], seed, 48, big > 0), 200 + rnd(4) * 120));
-    } else if (t < 0.78) {
-      // 행성: 자전하고, 위성이 둘레를 돈다 (위성도 자전한다)
-      kind = 'planet';
-      const r = [3, 8, 20][big] + Math.floor(rnd(3) * [3, 6, 13][big]);
-      const gas = rnd(4) < 0.55;
-      const pal = PLANET_PALS[gas ? Math.floor(rnd(5) * 2) : 2 + Math.floor(rnd(5) * 3)];
-      parts.push(turning(planetArt(r, pal, gas ? 'gas' : 'rock', seed, gas && rnd(6) < 0.6 && r >= 5), 14 + rnd(7) * 22));
-      const moons = big === 0 ? 0 : 1 + Math.floor(rnd(8) * (big + 0.99));
-      for (let q = 0; q < moons; q++) {
-        const mr = Math.max(1, Math.round(r * (0.14 + 0.1 * rnd(20 + q))));
-        const a = r * (1.75 + 0.75 * q + 0.4 * rnd(24 + q));
-        // 케플러: 주기 ∝ a^1.5
-        parts.push({ art: planetArt(mr, PLANET_PALS[2 + ((seed + q) % 3)], 'rock', seed + 7 + q, false, 12), spin: 9 + q * 4, a, b: a * 0.32, orbit: 5 * (a / r) ** 1.5, phase: rnd(28 + q) });
-      }
-    } else {
-      // 항성계: 가운데 항성과, 그 둘레를 서로 다른 주기로 도는 행성들
-      kind = 'system';
-      const sr = [2, 4, 7][big] + Math.floor(rnd(3) * [1, 2, 4][big]);
-      parts.push(turning(starArt(sr, Math.floor(rnd(4) * 3), seed), 1.6 + rnd(5)));
-      const n = [1, 2, 3][big] + Math.floor(rnd(6) * 1.99);
-      let a = sr * 2.9;
-      for (let q = 0; q < n; q++) {
-        a += sr * (0.9 + 0.8 * rnd(30 + q)) + 2;
-        const pr = Math.max(1, Math.round(sr * (0.22 + 0.3 * rnd(34 + q))));
-        const gas = rnd(38 + q) < 0.5;
-        parts.push({ art: planetArt(pr, PLANET_PALS[gas ? (seed + q) % 2 : 2 + ((seed + q) % 3)], gas ? 'gas' : 'rock', seed + 11 + q, false, 12), spin: 8 + q * 3, a, b: a * 0.42, orbit: 3.2 * (a / sr) ** 1.5, phase: rnd(42 + q) });
-      }
     }
   }
   // 그림 상자: 모든 조각이 궤도의 어디에 있어도 들어가는 크기

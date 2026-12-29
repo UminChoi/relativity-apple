@@ -2,30 +2,36 @@
 // 화면 전체를 저해상도 캔버스(짧은 변 240픽셀 안팎)에 그리고, 페이지가 정수 배로 최근접 확대해 보여 준다 (main.ts, index.html).
 // 타일·스프라이트·선·글자·UI 가 모두 같은 픽셀 격자 위에 놓인다: 좌표는 정수로 맞추고, 곡선과 글자도 1픽셀 단위로 찍는다.
 // 색·크기 등 화면 표현 상수는 이 파일 위쪽과 sprites.ts 에서 고친다.
-import { DASH_COST, DT, FRUIT_RADIUS, HERO_BASE_SIZE, PATROL_SIZE } from '../sim/constants';
+import { DASH_COST, DT, FRUIT_RADIUS, HERO_BASE_SIZE } from '../sim/constants';
+import { massRadius } from '../sim/field';
+import { dashLimit, gravityAt, walkLimit } from '../sim/gravity';
 import { starveTime } from '../sim/sim';
 import { spaceLog2At, timeLog2At } from '../sim/field';
 import { lapseAt, lengthScale, metricAt } from '../sim/metric';
-import type { Level, State } from '../sim/types';
-import { boxSizeAt, heroSizeAt, isVoid, tileChar, tileSolid } from '../sim/world';
-import { doorTimer, fruitTimers, routeInfo, timeRatioAt } from './analysis';
+import type { Fruit, Level, State } from '../sim/types';
+import { fruitSizeAt, heroSizeAt } from '../sim/world';
+import { fallOf, fruitTimers, routeInfo, timeRatioAt } from './analysis';
+import { flameDot, MASS_EXTENT, massDot, riftTexture } from './bodies';
 import { levelCamera, toScreen, toWorld, type Camera } from './camera';
 import { drawCosmos, makeCosmos, makeView, tickCosmos } from './cosmos';
 import { chainSegments, contours, type Region, type Segment } from './contours';
 import { makeParticles, particleAlpha, refitParticles, refreshRatios, stepParticles, type Particles, type Rect } from './particles';
-import { coordsAt, gridCell, HeroGridSolver, screenCoords, type SpaceGrid } from './grid';
+import { coordsAt, gridCell, HeroGridSolver, screenCoords, spaceIsFlat, type SpaceGrid } from './grid';
+import { GULP_SIZE, gulpSprite } from './gulp';
+import { eachDot, MASS_SPREAD, MassWarps } from './masswarp';
 import { warpBox, warpDots, type Dots } from './objwarp';
 import { edgeMark, type EdgeMark } from './offscreen';
 import { bayer, ditherLevel, pixelArc, pixelLine, TILE_PX } from './pixel';
 import { newSlime, slimePose, stepSlime, type SlimeAnim } from './slime';
 import {
-  APPLE, APPLE_STAGES, appleStage, boxTile, decodeSprite, doorTile, floorTile, patrolSprite, SEEDS, seedStage, SLIME_DEAD, SLIME_FULL, SLIME_ORDER,
-  SLIME_WARN, slimeCount, slimeFace, slimeMask, slimeSprite, switchTile, wallTile, type SpriteData,
+  APPLE, APPLE_STAGES, appleStage, decodeSprite, CHARRED, NAIL, NAIL_COLORS, SEEDS, seedStage, SLIME_DEAD, SLIME_FULL, SLIME_ORDER,
+  SLIME_WARN, slimeCount, slimeFace, slimeMask, slimeSprite, type SpriteData,
+  PALETTE,
+  type RGBA,
 } from './sprites';
 import { makeStars, starAlpha, starPos, type Star } from './stars';
 import { tintAlpha, WARM, COOL } from './tint';
-import { alphaOver, GRID_STRENGTH, LINE_STRENGTH, luma, stepEmphasis, strengthAt, TINT_STRENGTH } from './emphasis';
-import { hasSpaceField } from './warp';
+import { alphaOver, ESCAPE_STRENGTH, GRID_STRENGTH, LINE_STRENGTH, luma, stepEmphasis, strengthAt, TINT_STRENGTH } from './emphasis';
 
 /** 시간 색조를 계산하는 블록 크기 (화면 픽셀). 블록마다 장을 한 번 샘플한다 (S = 1 에서 타일당 10칸). */
 const TINT_BLOCK = 2;
@@ -35,14 +41,11 @@ const TINT_LEVELS = 16;
 const CONTOUR_PX = 4;
 /** 등고선 값을 이만큼(log2) 안쪽으로 당겨, 중심 영역의 평탄한 가장자리에서 선이 흔들리지 않게 한다 */
 const LEVEL_INSET = 0.03;
-/** 시간 색조를 이만큼 옅게 한다 (공간의 격자가 그 위에 겹치므로 바탕은 은은하게) */
-/** 시간 등고선의 농도: 평소 / 정지 중 */
-/** 균열(걸을 수 없는 허공 타일)의 색과, 걸을 수 있는 곳과 맞닿은 가장자리 줄의 색 */
 /** 화면 밖 주인공 표시의 색 (슬라임의 몸 색) */
 const COLOR_HERO_MARK = '#63e08a';
-const COLOR_RIFT = '#020308';
-const COLOR_RIFT_EDGE = '#5a6cb0';
-/** 별의 색 */
+/** 탈출 한계선: 걸어서 벗어날 수 있는 한계 / 대시로 벗어날 수 있는 한계 */
+const COLOR_WALK_LIMIT = '#ffd060';
+const COLOR_DASH_LIMIT = '#ff5a6e';
 /** 하늘의 새 그림(아직 만들지 않은 장)을 만드는 데 한 프레임에 쓰는 시간 (ms). 넘으면 다음 프레임에 이어서 한다 */
 const SKY_BUDGET_MS = 2;
 /** 한 프레임에 하늘의 시계가 가는 시간의 한도 (초, 주인공의 시간). 되감기·건너뛰기로 시간이 튀어도 하늘은 튀지 않는다 */
@@ -111,24 +114,25 @@ function toCanvas(s: SpriteData): HTMLCanvasElement {
   return c;
 }
 
+const APPLE_SPRITES = APPLE_STAGES.map((sw) => decodeSprite(APPLE, sw));
+const GHOST: RGBA = [184, 247, 200, 255];
+/** 슬라임의 색: 보통 / 실패 / 경고 / 잔상 */
+const SLIME_LOOK: Record<'normal' | 'dead' | 'warn' | 'ghost', Record<string, RGBA>> = { normal: {}, dead: SLIME_DEAD, warn: SLIME_WARN, ghost: { d: GHOST, g: GHOST, G: GHOST, h: GHOST } };
+
 /** 스프라이트·타일을 캔버스로 만들어 둔다 */
 function buildArt() {
   return {
-    floor: [0, 1, 2, 3].map((v) => toCanvas(floorTile(v))),
-    wall: toCanvas(wallTile()),
-    box: [toCanvas(boxTile(false)), toCanvas(boxTile(true))],
-    patrol: [toCanvas(patrolSprite(0)), toCanvas(patrolSprite(1))],
-    door: toCanvas(doorTile()),
-    apple: APPLE_STAGES.map((sw) => toCanvas(decodeSprite(APPLE, sw))),
+    apple: APPLE_SPRITES.map(toCanvas),
     seed: SEEDS.map((rows) => toCanvas(decodeSprite(rows))),
-    switches: new Map<string, HTMLCanvasElement>(),
+    charred: toCanvas(decodeSprite(APPLE, CHARRED)),
+    nail: toCanvas(decodeSprite(NAIL, NAIL_COLORS)),
   };
 }
 
 export class Renderer {
   private ctx: CanvasRenderingContext2D;
-  private layer: HTMLCanvasElement;
-  private lctx: CanvasRenderingContext2D;
+  /** 레벨의 균열 그림 (균열이 없으면 null)과 그 왼쪽 위의 월드 좌표 */
+  private rift: { cv: HTMLCanvasElement; x0: number; y0: number } | null = null;
   private tint: HTMLCanvasElement;
   private tctx: CanvasRenderingContext2D;
   /** 공간 격자의 거리 함수: 주인공의 지금 위치가 기준점 (주인공이 움직이거나 장이 바뀔 때만 다시 푼다) */
@@ -175,6 +179,8 @@ export class Renderer {
   private crumbs: { x: number; y: number; vx: number; vy: number; life: number; dark: boolean }[] = [];
   /** 굶어서 실패했을 때 남은 몸이 모두 흩어졌는가 (그 뒤로는 몸을 그리지 않는다) */
   private scattered = false;
+  /** 불타는 사과마다 불이 붙은 뒤 지난 시간 (초) */
+  private burnT = new Map<Fruit, number>();
   /** 대시 잔상 */
   private ghosts: { x: number; y: number; size: number; count: number; life: number }[] = [];
   /** 시뮬레이션과 함께 가는 장식용 시계 (초). 정지 중에는 멈춘다: 별, 등고선의 흐름, 블랙홀의 원반 */
@@ -188,7 +194,6 @@ export class Renderer {
       const c = document.createElement('canvas');
       return [c, c.getContext('2d', read ? { willReadFrequently: true } : undefined)!];
     };
-    [this.layer, this.lctx] = make();
     [this.tint, this.tctx] = make();
     [this.spaceCv, this.sctx] = make();
     [this.objCv, this.octx] = make();
@@ -202,18 +207,22 @@ export class Renderer {
   /** 레벨을 새로 시작할 때 */
   reset(state: State) {
     this.particles = null;
+    const rift = riftTexture(state);
+    this.rift = rift && { cv: toCanvas(rift), x0: rift.x0, y0: rift.y0 };
     this.slime = newSlime();
     this.lastCount = slimeCount(state.hero.body);
     this.crumbs = [];
     this.ghosts = [];
     this.scattered = false;
+    this.burnT.clear();
     this.introAt = performance.now();
     this.emphasis = 0;
     this.emphasisAt = -1;
   }
 
-  /** 시뮬레이션 한 스텝마다 호출 (정지 중에는 호출하지 않는다) */
+  /** 시뮬레이션 한 스텝마다 호출 (게임 오버 뒤에도 이어지고, 정지 중에는 호출하지 않는다) */
   stepped(state: State) {
+    for (const f of state.fruits) if (f.lostTo === 'star') this.burnT.set(f, (this.burnT.get(f) ?? -DT) + DT);
     if (this.particles) stepParticles(this.particles, state);
     stepSlime(this.slime, state);
     this.stepBody(state);
@@ -237,8 +246,8 @@ export class Renderer {
       this.crumbs.push({ x: hero.x + ox * size, y: hero.y + oy * size, vx: (ox / n) * sp - hero.dashX * back, vy: (oy / n) * sp - hero.dashY * back, life: CRUMB_LIFE * (0.6 + 0.4 * r), dark: (px + py) % 3 === 0 });
     }
     this.lastCount = count;
-    // 굶어서 실패: 남은 도트가 한꺼번에 흩어진다
-    if (state.status === 'failed' && state.failReason === 'starved' && !this.scattered) {
+    // 굶거나 블랙홀에 삼켜져 실패: 남은 도트가 한꺼번에 흩어진다
+    if (hero.gone && !this.scattered) {
       this.scattered = true;
       slimeMask(count).forEach((on, i) => {
         if (!on) return;
@@ -272,14 +281,13 @@ export class Renderer {
     const key = `${count}:${kind}`;
     let cv = this.slimeArt.get(key);
     if (!cv) {
-      const ghost: [number, number, number, number] = [184, 247, 200, 255];
-      cv = toCanvas(slimeSprite(count, kind === 'dead' ? SLIME_DEAD : kind === 'warn' ? SLIME_WARN : kind === 'ghost' ? { d: ghost, g: ghost, G: ghost, h: ghost } : {}));
+      cv = toCanvas(slimeSprite(count, SLIME_LOOK[kind]));
       this.slimeArt.set(key, cv);
     }
     return cv;
   }
 
-  /** 레벨이 끝난 뒤(클리어·실패 표시 중) 슬라임 애니메이션만 이어 간다 */
+  /** 클리어한 뒤(다음 레벨로 넘어가기 전) 슬라임 애니메이션만 이어 간다 */
   idle(state: State, dt: number) {
     for (let n = Math.min(6, Math.round(dt * 60)); n > 0; n--) {
       stepSlime(this.slime, state);
@@ -493,7 +501,7 @@ export class Renderer {
     ctx.fillStyle = COLOR_BG;
     ctx.fillRect(0, 0, w, h);
 
-    // 겹치는 순서 (아래 → 위): 배경(하늘, 공간 왜곡대로 변형) → 공간장(격자) → 시간장(색조 → 등고선) → 그 밖의 모든 것(벽·균열 → 블랙홀 → 물체 → 값·UI).
+    // 겹치는 순서 (아래 → 위): 배경(하늘, 공간 왜곡대로 변형) → 공간장(격자) → 시간장(색조 → 등고선) → 그 밖의 모든 것(균열 → 질량체 → 물체 → 값·UI).
     // 두 장은 배경 바로 위, 다른 모든 요소의 아래에 있다. 바닥은 그리지 않는다(열린 공간): 장과 하늘이 그대로 보인다.
     this.updateCoords(state, cam);
     this.drawSky(state, cam);
@@ -510,13 +518,12 @@ export class Renderer {
     const region = this.visible(cam, state, 0);
     const hasRegion = region.x1 > region.x0 && region.y1 > region.y0;
     const cell = Math.min(0.25, Math.max(0.04, CONTOUR_PX / cam.scale));
-    const holes = (state.level.holes?.length ?? 0) > 0;
 
     // 시간 등고선: 주인공 현재 위치 대비 비율. 평소에는 옅은 점선이 그 자리의 시간 빠르기만큼 흐르고, 정지 중에는 실선 (값은 맨 위에 적는다)
     const tLevels: number[] = [];
     // ×1 선은 그리지 않는다 (주인공이 선 곳이 곧 ×1)
     for (let k = -10; k <= 10; k++) if (k !== 0) tLevels.push(k * 0.5 - Math.sign(k) * LEVEL_INSET);
-    const tCont = hasRegion && (state.timeSrc.length || holes) ? contours((x, y) => timeLog2At(state, x, y) - heroLogT, region, cell, tLevels) : new Map<number, Segment[]>();
+    const tCont = hasRegion && (state.timeSrc.length || state.masses.length) ? contours((x, y) => timeLog2At(state, x, y) - heroLogT, region, cell, tLevels) : new Map<number, Segment[]>();
     const tColor = (lv: number) => (lv > 0.01 ? COLOR_WARM : lv < -0.01 ? COLOR_COOL : '#ffffff');
     if (view.paused) this.strokeContours(cam, tCont, tColor, strengthAt(LINE_STRENGTH, e), null, () => 0);
     else this.strokeContours(cam, tCont, tColor, strengthAt(LINE_STRENGTH, e), [3, 4], (lv) => -this.animT * 14 * Math.pow(2, lv));
@@ -525,22 +532,17 @@ export class Renderer {
     const sLevels: number[] = [];
     // 밀도 2배까지는 0.25(log2) 간격, 그 위(블랙홀)는 0.5 간격
     for (let k = -4; k <= 8; k++) if (k !== 0 && (k <= 4 || k % 2 === 0)) sLevels.push(k * 0.25 - Math.sign(k) * LEVEL_INSET);
-    const sCont = view.paused && hasRegion && hasSpaceField(state) ? contours((x, y) => spaceLog2At(state, x, y), region, cell, sLevels) : new Map<number, Segment[]>();
+    const sCont = view.paused && hasRegion && !spaceIsFlat(state) ? contours((x, y) => spaceLog2At(state, x, y), region, cell, sLevels) : new Map<number, Segment[]>();
 
-    // 시간의 흐름을 보여 주는 입자도 시간장의 일부다: 벽과 물체 아래에 그린다
+    // 시간의 흐름을 보여 주는 입자도 시간장의 일부다: 균열과 물체 아래에 그린다
     this.drawParticles(state, cam);
 
-    // 여기부터는 장보다 위: 벽·균열, 블랙홀, 물체
-    this.drawGround(state, cam);
-    ctx.drawImage(this.layer, 0, 0);
-    this.drawHoles(state, cam);
-
-    this.drawSwitches(state, cam);
-    this.drawDoors(state, cam);
+    // 여기부터는 장보다 위: 균열, 질량체, 물체
+    this.drawRifts(cam);
+    this.drawMasses(state, cam);
+    this.drawEscapeLimits(state, cam, strengthAt(ESCAPE_STRENGTH, e));
+    if (view.paused) this.drawPull(state, cam);
     this.drawFruits(state, cam);
-    this.drawBoxes(state, cam);
-    if (view.paused) this.drawPatrolPaths(state, cam);
-    this.drawPatrols(state, cam, view);
     this.drawBodyBits(state, cam);
     this.drawHero(state, cam);
 
@@ -548,6 +550,12 @@ export class Renderer {
       // 라벨끼리 겹치지 않게: 먼저 놓은 것의 자리(가운데 x, y, 반너비)를 기억한다. 남은 시간 → 시간 비율 → 밀도 순.
       const placed: [number, number, number][] = [];
       this.drawTimers(state, cam, placed);
+      // 질량체의 몸 위에는 이름표를 놓지 않는다
+      for (const m of state.masses) {
+        const [x, y] = toScreen(cam, w, h, m.x, m.y), a = massRadius(m) * cam.scale;
+        for (let dy = -a; dy <= a; dy += Math.max(4, a / 2)) placed.push([x, y + dy, a]);
+      }
+      this.labelLimits(state, cam, placed);
       this.labelContours(cam, tCont, (lv) => fmtRatio(Math.pow(2, Math.round(lv * 2) / 2)), tColor, placed, tCont.size > 4 ? 1 : 3);
       this.labelContours(cam, sCont, (lv) => '밀도 ' + Math.pow(2, Math.round(lv * 4) / 4).toFixed(2), () => COLOR_SPACE, placed, 1);
       this.drawMouseInfo(state, cam, view);
@@ -585,63 +593,22 @@ export class Renderer {
     ctx.globalAlpha = 1;
   }
 
-  /**
-   * 벽과 균열(허공 타일)을 그린다. 바닥은 그리지 않는다: 걸을 수 있는 곳은 열린 공간이고, 그 아래의 하늘과 장이 그대로 보인다.
-   * 균열은 걸을 수 없는 곳이라 눈에 보여야 하므로, 어두운 틈으로 칠하고 걸을 수 있는 곳과 맞닿은 가장자리에 밝은 줄을 긋는다.
-   */
-  private drawGround(state: State, cam: Camera) {
-    const { lctx, w, h, art } = this;
-    if (this.layer.width !== w || this.layer.height !== h) {
-      this.layer.width = w;
-      this.layer.height = h;
-    }
-    lctx.setTransform(1, 0, 0, 1, 0, 0);
-    lctx.imageSmoothingEnabled = false;
-    lctx.globalCompositeOperation = 'source-over';
-    lctx.globalAlpha = 1;
-    lctx.clearRect(0, 0, w, h);
-    const r = this.visible(cam, state, 0);
-    if (r.x1 <= r.x0 || r.y1 <= r.y0) return;
-    // 맵 밖도 그린다: 가장자리의 벽·균열은 맵 밖으로 이어진다 (tileChar). 보이지 않는 경계 너머는 그리지 않는다
-    const i0 = Math.floor(r.x0), i1 = Math.min(state.bounds.x1 - 1, Math.floor(r.x1));
-    const j0 = Math.floor(r.y0), j1 = Math.min(state.bounds.y1 - 1, Math.floor(r.y1));
-
-    // 균열: 타일 경계를 정수 픽셀로 맞춘다. 가장자리 줄의 굵기는 도트 하나(배율에 따라 1픽셀 이상)
-    const edge = Math.max(1, Math.round(cam.scale / TILE_PX));
-    for (let j = j0; j <= j1; j++) {
-      const y0 = this.sy(cam, j), y1 = this.sy(cam, j + 1);
-      for (let i = i0; i <= i1; i++) {
-        if (!isVoid(tileChar(state, i, j))) continue;
-        const x0 = this.sx(cam, i), x1 = this.sx(cam, i + 1);
-        lctx.fillStyle = COLOR_RIFT;
-        lctx.fillRect(x0, y0, x1 - x0, y1 - y0);
-        lctx.fillStyle = COLOR_RIFT_EDGE;
-        const open = (di: number, dj: number) => !isVoid(tileChar(state, i + di, j + dj));
-        if (open(-1, 0)) lctx.fillRect(x0, y0, edge, y1 - y0);
-        if (open(1, 0)) lctx.fillRect(x1 - edge, y0, edge, y1 - y0);
-        if (open(0, -1)) lctx.fillRect(x0, y0, x1 - x0, edge);
-        if (open(0, 1)) lctx.fillRect(x0, y1 - edge, x1 - x0, edge);
-      }
-    }
-
-    // 벽 (반 칸짜리 벽은 텍스처의 해당 절반만)
-    for (let j = j0; j <= j1; j++) {
-      for (let i = i0; i <= i1; i++) {
-        const s = tileSolid(tileChar(state, i, j), i, j);
-        if (!s) continue;
-        const x0 = this.sx(cam, s.x0), x1 = this.sx(cam, s.x1), y0 = this.sy(cam, s.y0), y1 = this.sy(cam, s.y1);
-        lctx.drawImage(art.wall, (s.x0 - i) * TILE_PX, (s.y0 - j) * TILE_PX, (s.x1 - s.x0) * TILE_PX, (s.y1 - s.y0) * TILE_PX, x0, y0, x1 - x0, y1 - y0);
-      }
-    }
+  /** 우주의 균열: 지나갈 수 없는 곳. 레벨을 시작할 때 만들어 둔 그림을 카메라 배율로 최근접 확대한다 */
+  private drawRifts(cam: Camera) {
+    if (!this.rift) return;
+    const { cv, x0, y0 } = this.rift;
+    const [sx, sy] = toScreen(cam, this.w, this.h, x0, y0);
+    const k = cam.scale / TILE_PX;
+    this.ctx.drawImage(cv, Math.round(sx), Math.round(sy), Math.round(cv.width * k), Math.round(cv.height * k));
   }
 
   /**
    * 시간장의 색조: 화면 블록마다 T(그 위치) / T(주인공) 을 샘플하고, 농도를 몇 단계로 줄여 디더링한다.
-   * 하늘과 격자 바로 위, 다른 모든 요소(벽, 물체)의 아래에 칠한다.
+   * 하늘과 격자 바로 위, 다른 모든 요소(균열, 물체)의 아래에 칠한다.
    */
   private drawTimeTint(state: State, cam: Camera, strength: number) {
     const { ctx, w, h } = this;
-    if (state.timeSrc.length === 0 && !state.level.holes?.length) return;
+    if (state.timeSrc.length === 0 && state.masses.length === 0) return;
     if (this.tint.width !== w || this.tint.height !== h) {
       this.tint.width = w;
       this.tint.height = h;
@@ -727,7 +694,7 @@ export class Renderer {
    * 격자와 같은 좌표라, 하늘 그림은 격자 칸과 똑같이 눌리고 휜다: 밀도가 높은 곳에서는 1 / S 로 작아 보이고 평탄한 곳에서는 그림 그대로다.
    * 천체는 저마다 자기 시계로 돈다(자전·공전·회전·반짝임). 그 시계는 주인공의 시간 dt 동안 dt × N(천체가 보이는 자리) / N(주인공 자리) 만큼 간다:
    * 시간이 느린 곳의 천체는 느리게 돌고, 블랙홀 가까이에서는 거의 멈춘다. 정지(분석) 중에는 주인공의 시간이 가지 않으므로 하늘도 멈춘다.
-   * 하늘은 맨 아래의 배경이다: 화면 전체에 그리고, 격자·시간장·벽·물체가 모두 그 위에 온다.
+   * 하늘은 맨 아래의 배경이다: 화면 전체에 그리고, 격자·시간장·균열·물체가 모두 그 위에 온다.
    */
   private drawSky(state: State, cam: Camera) {
     const { ctx, skyCtx, w, h, uv } = this;
@@ -749,50 +716,130 @@ export class Renderer {
     ctx.drawImage(this.skyCv, 0, 0);
   }
 
-  /** 블랙홀: 지평선 안쪽은 검은 원, 그 둘레에 소용돌이치는 밝은 원반 (디더링) */
-  private drawHoles(state: State, cam: Camera) {
-    const holes = state.level.holes;
-    if (!holes) return;
+  private readonly massWarps = new MassWarps();
+
+  /**
+   * 질량체 (bodies.ts): 항성, 중성자별, 블랙홀. 혼자 있으면 표면이 판정과 정확히 같은 자리에 오는 원이다. 다른 질량체가 있으면 사과·격자와 같은 변환으로 휜다 (masswarp.ts).
+   * 표면 무늬는 자기 시계로 움직인다. 블랙홀의 원반만은 바깥에 있으므로 주인공의 시간으로 돈다.
+   */
+  private drawMasses(state: State, cam: Camera) {
     const { ctx, hctx, w, h } = this;
-    const COLORS = [[122, 44, 18], [224, 102, 28], [255, 179, 71], [255, 241, 192]];
-    for (const hole of holes) {
-      const a = hole.horizon * cam.scale;
-      const R = Math.ceil(a * 1.38) + 1;
-      const [cxf, cyf] = toScreen(cam, w, h, hole.pos[0], hole.pos[1]);
-      const cx = Math.round(cxf), cy = Math.round(cyf);
+    for (const [i, m] of state.masses.entries()) {
+      const { kind, pinned } = m.def, radius = massRadius(m);
+      const a = radius * cam.scale, warp = this.massWarps.get(state, i), R = Math.ceil(a * MASS_EXTENT[kind] * (warp ? MASS_SPREAD : 1)) + 1;
+      const [cx, cy] = toScreen(cam, w, h, m.x, m.y);
       // 화면에 걸친 부분만 계산한다
-      const x0 = Math.max(0, cx - R), y0 = Math.max(0, cy - R), x1 = Math.min(w, cx + R + 1), y1 = Math.min(h, cy + R + 1);
+      const x0 = Math.max(0, Math.floor(cx - R)), y0 = Math.max(0, Math.floor(cy - R)), x1 = Math.min(w, Math.ceil(cx + R)), y1 = Math.min(h, Math.ceil(cy + R));
       const W = x1 - x0, H = y1 - y0;
       if (W <= 0 || H <= 0) continue;
-      if (this.holeCv.width !== W || this.holeCv.height !== H) {
-        this.holeCv.width = W;
-        this.holeCv.height = H;
-      }
-      const img = hctx.createImageData(W, H);
-      const d = img.data;
-      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-        const dx = x0 + x - cx, dy = y0 + y - cy;
-        const rr = Math.hypot(dx, dy) / a;
-        if (rr > 1.38) continue;
+      this.holeCv.width = W;
+      this.holeCv.height = H;
+      const img = hctx.createImageData(W, H), d = img.data;
+      const t = kind === 'hole' ? this.animT : m.clock;
+      const dot = (x: number, y: number, u: number, v: number) => {
+        const c = massDot(kind, u, v, t, bayer(x0 + x, y0 + y));
+        if (!c) return;
         const k = (y * W + x) * 4;
-        d[k + 3] = 255;
-        if (rr <= 1) continue; // 검은 원
-        // 원반: 지평선에 가까울수록 밝고, 나선 무늬가 돈다
-        const swirl = Math.sin(Math.atan2(dy, dx) * 3 + rr * 16 - this.animT * 1.7);
-        const v = (1 - (rr - 1) / 0.38) * (0.62 + 0.38 * swirl) * 4.6;
-        const idx = Math.floor(v + bayer(x0 + x, y0 + y));
-        if (idx <= 0) {
-          d[k + 3] = 0;
-          continue;
-        }
-        const c = COLORS[Math.min(3, idx - 1)];
         d[k] = c[0];
         d[k + 1] = c[1];
         d[k + 2] = c[2];
-      }
+        d[k + 3] = 255;
+      };
+      if (warp) eachDot(warp, cam.scale, MASS_EXTENT[kind], x0 - cx, y0 - cy, W, H, dot);
+      else for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) dot(x, y, (x0 + x + 0.5 - cx) / a, (y0 + y + 0.5 - cy) / a);
       hctx.putImageData(img, 0, 0);
       ctx.drawImage(this.holeCv, x0, y0);
+      if (pinned) this.drawNail(cx, cy, Math.max(13, a * 1.3));
     }
+  }
+
+  /** 균열의 못: 뾰족한 끝이 (x, y) 에 박혀 있다. size 는 화면 픽셀 */
+  private drawNail(x: number, y: number, size: number) {
+    const s = Math.round(size);
+    this.ctx.drawImage(this.art.nail, Math.round(x - s * 0.2), Math.round(y - s * 0.82), s, s);
+  }
+
+  /** 질량체마다의 탈출 한계선들 [반지름(타일), 색, 이름] */
+  private static limits(state: State): { x: number; y: number; r: number; color: string; name: string }[] {
+    return state.masses.filter((m) => m.scale === 1).flatMap((m) => {
+      const walk = walkLimit(m.def), dash = dashLimit(m.def);
+      return [
+        ...(walk === null ? [] : [{ x: m.x, y: m.y, r: walk, color: COLOR_WALK_LIMIT, name: '걸어서 탈출 한계' }]),
+        ...(dash === null ? [] : [{ x: m.x, y: m.y, r: dash, color: COLOR_DASH_LIMIT, name: '대시로 탈출 한계' }]),
+      ];
+    });
+  }
+
+  /** 탈출 한계선: 안쪽으로 들어가면 걸어서는(노랑) / 대시로도(빨강) 벗어날 수 없다 */
+  private drawEscapeLimits(state: State, cam: Camera, strength: number) {
+    const { ctx, w, h } = this;
+    // 공전하는 질량체가 지나는 길 (옅은 점선)
+    const drawn = new Set<string>();
+    for (const m of state.masses) {
+      if (!m.orbiting) continue;
+      const [cx, cy] = m.def.orbit!.center, r = Math.hypot(m.x - cx, m.y - cy), key = `${cx},${cy},${r.toFixed(3)}`;
+      if (drawn.has(key)) continue;
+      drawn.add(key);
+      const pts: [number, number][] = [];
+      for (let k = 0; k <= 72; k++) pts.push(toScreen(cam, w, h, cx + Math.cos((k / 36) * Math.PI) * r, cy + Math.sin((k / 36) * Math.PI) * r));
+      ctx.globalAlpha = strength * 0.7;
+      ctx.fillStyle = '#8fb4ff';
+      this.polyline(ctx, pts, [2, 4]);
+    }
+    for (const l of Renderer.limits(state)) {
+      const pts: [number, number][] = [];
+      for (let k = 0; k <= 72; k++) {
+        const a = (k / 72) * Math.PI * 2;
+        pts.push(toScreen(cam, w, h, l.x + Math.cos(a) * l.r, l.y + Math.sin(a) * l.r));
+      }
+      ctx.globalAlpha = strength;
+      ctx.fillStyle = l.color;
+      this.polyline(ctx, pts, [4, 3]);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  private labelLimits(state: State, cam: Camera, placed: [number, number, number][]) {
+    const { w, h } = this;
+    const named = new Set<string>(); // 질량체가 여럿이어도 종류마다 이름은 하나면 된다 (선의 색이 같다)
+    for (const l of Renderer.limits(state)) {
+      if (named.has(l.name)) continue;
+      const half = this.textWidth(l.name) / 2;
+      // 원의 아래쪽, 겹치면 위쪽
+      for (const s of [1, -1]) {
+        const [x, y] = toScreen(cam, w, h, l.x, l.y + s * l.r);
+        if (y < 20 || y > h - 10 || x < half || x > w - half || !this.claim(placed, x, y + s * 8, half)) continue;
+        this.text(l.name, x, y + s * 8, l.color, 'center');
+        named.add(l.name);
+        break;
+      }
+    }
+  }
+
+  /** 정지 화면: 중력의 방향과 세기 (짧은 금, 길이가 세기에 비례), 끌려가는 사과가 지나갈 길 */
+  private drawPull(state: State, cam: Camera) {
+    if (state.masses.length === 0) return;
+    const { ctx, w, h } = this;
+    const r = this.visible(cam, state, 0);
+    ctx.fillStyle = '#ffffff';
+    for (let y = Math.floor(r.y0) + 0.5; y < r.y1; y++) for (let x = Math.floor(r.x0) + 0.5; x < r.x1; x++) {
+      const [gx, gy] = gravityAt(state, x, y), g = Math.hypot(gx, gy);
+      if (g < 0.12 || state.masses.some((m) => Math.hypot(x - m.x, y - m.y) < massRadius(m) * 1.2)) continue;
+      const len = 0.75 * Math.min(1, 0.25 + g / 6) / g;
+      const [ax, ay] = toScreen(cam, w, h, x - (gx * len) / 2, y - (gy * len) / 2), [bx, by] = toScreen(cam, w, h, x + (gx * len) / 2, y + (gy * len) / 2);
+      ctx.globalAlpha = 0.35;
+      this.polyline(ctx, [[ax, ay], [bx, by]]);
+      ctx.globalAlpha = 0.95; // 끝점: 끌려가는 쪽
+      ctx.fillRect(Math.round(bx), Math.round(by), 1, 1);
+    }
+    ctx.fillStyle = COLOR_DASH_LIMIT;
+    ctx.globalAlpha = 0.9;
+    for (const f of state.fruits) {
+      const fall = fallOf(state, f);
+      if (fall) ctx.fillStyle = fall.into === 'planet' ? '#c8d4e8' : COLOR_DASH_LIMIT; // 행성에는 얹힐 뿐이다
+      if (fall) this.polyline(ctx, fall.path.map(([x, y]) => toScreen(cam, w, h, x, y)), [2, 2]);
+    }
+    ctx.globalAlpha = 1;
   }
 
   // ---------- 등고선 ----------
@@ -861,49 +908,6 @@ export class Renderer {
     ctx.globalAlpha = 1;
   }
 
-  private drawSwitches(state: State, cam: Camera) {
-    const { ctx, art } = this;
-    for (const sw of state.switches) {
-      const isTime = sw.targets.some((t) => t.field === 'time');
-      const key = `${sw.kind}${isTime ? 't' : 's'}${sw.on ? 1 : 0}`;
-      let img = art.switches.get(key);
-      if (!img) art.switches.set(key, (img = toCanvas(switchTile(sw.kind, isTime, sw.on))));
-      const x0 = this.sx(cam, sw.x), y0 = this.sy(cam, sw.y);
-      ctx.drawImage(img, x0, y0, this.sx(cam, sw.x + 1) - x0, this.sy(cam, sw.y + 1) - y0);
-    }
-  }
-
-  private drawDoors(state: State, cam: Camera) {
-    const { ctx, art } = this;
-    for (const d of state.doors) {
-      const x0 = this.sx(cam, d.x), y0 = this.sy(cam, d.y), x1 = this.sx(cam, d.x + d.w), y1 = this.sy(cam, d.y + d.h);
-      const W = x1 - x0;
-      if (!d.isOpen) {
-        // 타일 하나짜리 창살 무늬를 문 크기만큼 이어 붙인다
-        const tw = Math.max(1, Math.round(cam.scale));
-        for (let y = y0; y < y1; y += tw) for (let x = x0; x < x1; x += tw) {
-          const cw = Math.min(tw, x1 - x), ch = Math.min(tw, y1 - y);
-          ctx.drawImage(art.door, 0, 0, (TILE_PX * cw) / tw, (TILE_PX * ch) / tw, x, y, cw, ch);
-        }
-      } else {
-        // 열린 문: 점선 테두리 (닫힐 차례인데 무언가 있어 기다리는 중이면 붉게)
-        ctx.fillStyle = d.holding ? '#ffb0b0' : '#8a78e6';
-        ctx.globalAlpha = 0.8;
-        this.polyline(ctx, [[x0 + 1, y0 + 1], [x1 - 2, y0 + 1], [x1 - 2, y1 - 2], [x0 + 1, y1 - 2], [x0 + 1, y0 + 1]], [2, 2]);
-        ctx.globalAlpha = 1;
-      }
-      // 주기 진행 표시 막대: 열림 구간은 밝게, 흰 눈금이 현재 위치
-      const period = d.open + d.closed;
-      const ph = ((d.clock % period) + period) % period;
-      const bw = W - 4, bx = x0 + 2, by = y1 - 4;
-      if (bw >= 4) {
-        this.rect(bx, by, bw, 2, '#000000', 0.6);
-        this.rect(bx, by, Math.round((bw * d.open) / period), 2, '#c8beff');
-        this.rect(bx + Math.round(((bw - 1) * ph) / period), by - 1, 1, 4, '#ffffff');
-      }
-    }
-  }
-
   /** 사과·씨앗 둘레의 게이지 */
   private gauge(cx: number, cy: number, r: number, frac: number, color: string) {
     const thick = r >= 14 ? 2 : 1;
@@ -918,21 +922,39 @@ export class Renderer {
   private drawFruits(state: State, cam: Camera) {
     const { art, w, h } = this;
     // 그림의 고유 크기 (시뮬레이션의 판정 크기와 같은 값). 게이지 고리는 표시라서 변환하지 않는다
-    const size = FRUIT_RADIUS * 2, gr = (FRUIT_RADIUS + 0.12) * cam.scale;
+    const size = FRUIT_RADIUS * 2;
     for (const f of state.fruits) {
-      if (f.stage === 'eaten') continue;
+      if (f.stage === 'lost' && f.lostTo === 'star') this.drawBurning(state, cam, f);
+      if (f.stage === 'eaten' || f.stage === 'lost') continue;
+      const gr = (fruitSizeAt(state, f.x, f.y) / 2 + 0.12) * cam.scale;
       const [x, y] = toScreen(cam, w, h, f.x, f.y);
       if (x < -gr - 2 || y < -gr - 2 || x > w + gr + 2 || y > h + gr + 2) continue;
       if (f.stage === 'seed') {
         const g = 1 - f.growLeft / f.G;
         this.gauge(x, y, gr, g, '#9be870');
         this.warped(state, cam, art.seed[seedStage(g)], f.x, f.y, size);
+        if (f.pinned) this.drawNail(x + gr * 0.25, y - gr * 0.25, Math.max(13, gr * 1.3));
         continue;
       }
       const fresh = f.stage === 'rotten' ? 0 : f.fresh / f.R;
       this.gauge(x, y, gr, fresh, Renderer.freshColor(fresh));
       this.warped(state, cam, art.apple[appleStage(fresh)], f.x, f.y, size);
+      if (f.pinned) this.drawNail(x + gr * 0.25, y - gr * 0.25, Math.max(13, gr * 1.3));
     }
+  }
+
+  /** 항성에 닿은 사과: 까맣게 타며 불꽃이 오른다 */
+  private drawBurning(state: State, cam: Camera, f: Fruit) {
+    const { ctx, w, h } = this, t = this.burnT.get(f) ?? 0;
+    const [x, y] = toScreen(cam, w, h, f.x, f.y);
+    const r = fruitSizeAt(state, f.x, f.y) * 0.95 * cam.scale; // 불꽃은 사과보다 크다
+    for (let py = Math.floor(y - 3.6 * r); py <= y + 1.6 * r; py++) for (let px = Math.floor(x - 2 * r); px <= x + 2 * r; px++) {
+      const c = flameDot((px + 0.5 - x) / r, (py + 0.5 - y) / r, t, bayer(px, py));
+      if (!c) continue;
+      ctx.fillStyle = `rgb(${c[0]},${c[1]},${c[2]})`;
+      ctx.fillRect(px, py, 1, 1);
+    }
+    this.warped(state, cam, this.art.charred, f.x, f.y, FRUIT_RADIUS * 2);
   }
 
   /**
@@ -942,7 +964,7 @@ export class Renderer {
   private drawOffscreenFruits(state: State, cam: Camera) {
     const { w, h } = this;
     for (const f of state.fruits) {
-      if (f.stage === 'eaten') continue;
+      if (f.stage === 'eaten' || f.stage === 'lost') continue;
       const [sx, sy] = toScreen(cam, w, h, f.x, f.y);
       const mark = edgeMark(sx, sy, FRUIT_RADIUS * cam.scale, w, h);
       if (!mark) continue;
@@ -993,32 +1015,6 @@ export class Renderer {
     ctx.fillRect(x + ux * 10, y + uy * 10, 1, 1);
   }
 
-  private drawBoxes(state: State, cam: Camera) {
-    const { art, w, h } = this;
-    const heroSize = heroSizeAt(state, state.hero.x, state.hero.y);
-    for (const b of state.boxes) {
-      const s = boxSizeAt(state, b, b.x, b.y);
-      // 고유 크기 b.base 로 그린다: 화면에서는 판정 크기 s = b.base / S 가 된다
-      this.warped(state, cam, art.box[heroSize >= s ? 1 : 0], b.x, b.y, b.base);
-    }
-  }
-
-  private drawPatrolPaths(state: State, cam: Camera) {
-    const { ctx, w, h } = this;
-    ctx.fillStyle = '#ff5a6e';
-    ctx.globalAlpha = 0.9;
-    for (const p of state.patrols) this.polyline(ctx, p.path.map(([x, y]) => toScreen(cam, w, h, x, y)), [3, 3]);
-    ctx.globalAlpha = 1;
-  }
-
-  private drawPatrols(state: State, cam: Camera, view: ViewOpts) {
-    const { art, w, h } = this;
-    for (const p of state.patrols) {
-      const frame = view.paused ? 0 : Math.floor(p.dist * 5) & 1;
-      this.warped(state, cam, art.patrol[frame], p.x, p.y, PATROL_SIZE * 1.25);
-    }
-  }
-
   /** 대시 잔상과, 몸에서 떨어져 나간 도트(부스러기) */
   private drawBodyBits(state: State, cam: Camera) {
     const { ctx, w, h } = this;
@@ -1052,8 +1048,20 @@ export class Renderer {
     // 몸이 얼마 남지 않으면 테두리가 붉게 깜빡인다 (적을수록 빨리)
     const warn = !dead && state.status === 'playing' && hero.body < BODY_WARN && Math.floor(this.animT * (hero.body < BODY_WARN / 2 ? 10 : 5)) % 2 === 0;
     c.globalCompositeOperation = 'source-over';
-    c.clearRect(0, 0, 16, 16);
-    c.drawImage(this.slimeCanvas(count, dead ? 'dead' : warn ? 'warn' : 'normal'), 0, 0);
+    const look = dead ? 'dead' : warn ? 'warn' : 'normal';
+    // 사과를 삼키는 동안은 사과를 감싼 몸까지 담을 만큼 큰 그림을 쓴다 (gulp.ts). 도트의 크기는 같다
+    const size = this.slime.gulps.length > 0 ? GULP_SIZE : 16;
+    if (this.heroCv.width !== size) this.heroCv.width = this.heroCv.height = size;
+    c.clearRect(0, 0, size, size);
+    if (size === 16) c.drawImage(this.slimeCanvas(count, look), 0, 0);
+    else {
+      const swap = SLIME_LOOK[look], color = { ...PALETTE, ...swap };
+      const s = gulpSprite(slimeSprite(count, swap), this.slime.gulps.map((gulp) => ({ gulp, apple: APPLE_SPRITES[appleStage(gulp.fresh)] })), { edge: color.d, body: color.g, shade: color.G });
+      const img = c.createImageData(size, size);
+      img.data.set(s.data);
+      c.putImageData(img, 0, 0);
+    }
+    c.setTransform(1, 0, 0, 1, (size - 16) / 2, (size - 16) / 2); // 얼굴의 자리는 몸의 16×16 안에서 잰다
     // 표정은 몸 안에만 그려진다
     c.globalCompositeOperation = 'source-atop';
     const big = f.eyeW >= 3;
@@ -1085,25 +1093,16 @@ export class Renderer {
         c.fillRect(px, py, pw, ph);
       }
     }
-    c.fillStyle = dark;
-    const mx = 8 - f.mouthW / 2 + lx;
-    if (f.mouthW > 0 && pose.mood === 'happy') {
-      // 웃는 입
-      c.fillRect(mx, f.mouthY, 1, 1);
-      c.fillRect(mx + f.mouthW - 1, f.mouthY, 1, 1);
-      if (f.mouthW > 2) c.fillRect(mx + 1, f.mouthY + 1, f.mouthW - 2, 1);
-    } else if (f.mouthW > 0 && pose.mouth > 0.15) {
-      c.fillRect(mx, f.mouthY + ly, f.mouthW, 1 + Math.round(pose.mouth * (big ? 2 : 1))); // 먹을 때 벌어지는 입
-    }
+    c.setTransform(1, 0, 0, 1, 0, 0);
     c.globalCompositeOperation = 'source-over';
     this.ctx.globalAlpha = 1;
     // 고유 크기 HERO_BASE_SIZE 의 그림을 변환된 좌표에서 그린다: 화면에서는 판정 크기(고유 크기 / S)가 되고, 찌그러짐(용수철)은 고유 크기에 곱한다
-    this.warped(state, cam, this.heroCv, hero.x, hero.y, HERO_BASE_SIZE * pose.scaleX, HERO_BASE_SIZE * pose.scaleY, true);
+    this.warped(state, cam, this.heroCv, hero.x, hero.y, (HERO_BASE_SIZE * pose.scaleX * size) / 16, (HERO_BASE_SIZE * pose.scaleY * size) / 16, true);
   }
 
   // ---------- 분석 모드 ----------
 
-  /** 사과·씨앗·문의 남은 시간을 주인공 현재 위치 기준 초로 환산해 표시 */
+  /** 사과·씨앗의 남은 시간을 주인공 현재 위치 기준 초로 환산해 표시 */
   private drawTimers(state: State, cam: Camera, placed: [number, number, number][]) {
     const { w, h } = this;
     for (const f of state.fruits) {
@@ -1111,11 +1110,17 @@ export class Renderer {
       if (!t) continue;
       const [sx, sy] = toScreen(cam, w, h, f.x, f.y - FRUIT_RADIUS - 0.2);
       const label = t.grow !== undefined ? `자람 ${t.grow.toFixed(1)}초 → 신선 ${t.fresh.toFixed(1)}초` : `신선 ${t.fresh.toFixed(1)}초`;
+      const fall = fallOf(state, f);
       const tw = this.textWidth(label);
       // 화면 밖의 것은 가장자리 표시 옆에 적는다
       const x = Math.max(tw / 2 + 4, Math.min(w - tw / 2 - 4, sx)), y = Math.max(30, Math.min(h - 22, sy - 7));
       placed.push([x, y, tw / 2]);
       this.text(label, x, y, f.stage === 'seed' ? '#c4f0a0' : '#ffd0c0', 'center');
+      if (fall && fall.into !== 'planet') {
+        const s = `${fall.into === 'star' ? '불탐' : '추락'} ${fall.seconds.toFixed(1)}초`, fy = Math.min(h - 10, y + 34);
+        placed.push([x, fy, this.textWidth(s) / 2]);
+        this.text(s, x, fy, COLOR_DASH_LIMIT, 'center');
+      }
     }
     // 주인공: 지금 몸으로 버틸 수 있는 시간 (주인공 자신의 시간이라 환산이 필요 없다)
     const left = starveTime(state);
@@ -1126,13 +1131,6 @@ export class Renderer {
       const y = hy + heroSizeAt(state, state.hero.x, state.hero.y) * cam.scale * 0.5 + 9;
       placed.push([hx, y, this.textWidth(label) / 2]);
       this.text(label, hx, y, '#b8f7c8', 'center');
-    }
-    for (const d of state.doors) {
-      const [sx, sy] = toScreen(cam, w, h, d.x + d.w / 2, d.y);
-      const t = doorTimer(state, d);
-      const label = `${t.opens ? '열림' : '닫힘'}까지 ${t.seconds.toFixed(1)}초`;
-      placed.push([sx, sy - 8, this.textWidth(label) / 2]);
-      this.text(label, sx, sy - 8, '#cfc6ff', 'center');
     }
   }
 
@@ -1182,13 +1180,12 @@ export class Renderer {
     x += this.text(`T ${t.toFixed(2)}`, x, 9) + 8;
     x += this.text(`S ${s.toFixed(2)}`, x, 9) + 10;
     x += this.drawBodyGauge(state, x, 6) + 8;
-    if (state.level.dash) this.text('Shift 대시', x, 9, state.hero.dash > 0 ? '#b8f7c8' : '#7d88ab');
+    this.text('Shift 대시', x, 9, state.hero.dash > 0 ? '#b8f7c8' : '#7d88ab');
   }
 
-  /** 몸 게이지 (보조 표시): 남은 몸의 양. 대시를 쓸 수 있는 레벨에서는 대시 한 번의 양마다 눈금이 있다. 그린 폭을 돌려준다. */
+  /** 몸 게이지 (보조 표시): 남은 몸의 양. 대시 한 번의 양마다 눈금이 있다. 그린 폭을 돌려준다. */
   private drawBodyGauge(state: State, x: number, y: number): number {
-    const { hero, level } = state;
-    if (!Number.isFinite(starveTime(state)) && !level.dash) return 0;
+    const { hero } = state;
     const W = 42, H = 7;
     const low = hero.body < BODY_WARN;
     const blink = low && state.status === 'playing' && Math.floor(this.animT * (hero.body < BODY_WARN / 2 ? 10 : 5)) % 2 === 0;
@@ -1201,9 +1198,7 @@ export class Renderer {
     this.frame(gx, y - 1, W, H, blink ? '#ff5a4a' : '#e6ecff', 0.85);
     const fill = Math.round((W - 2) * hero.body);
     this.rect(gx + 1, y, fill, H - 2, low ? '#ff5a4a' : hero.body < 0.5 ? '#ffd060' : '#63e08a');
-    if (level.dash) {
-      for (let k = 1; k * DASH_COST < 1 - 1e-9; k++) this.rect(gx + 1 + Math.round((W - 2) * k * DASH_COST), y, 1, H - 2, '#04060e', 0.75);
-    }
+    for (let k = 1; k * DASH_COST < 1 - 1e-9; k++) this.rect(gx + 1 + Math.round((W - 2) * k * DASH_COST), y, 1, H - 2, '#04060e', 0.75);
     return 8 + W;
   }
 
@@ -1213,6 +1208,7 @@ export class Renderer {
     // 가장자리로 갈수록 진해지는 테두리 (농도 단계)
     for (let i = 0; i < 6; i++) this.frame(i * 2, i * 2, w - i * 4, h - i * 4, col, 0.36 - i * 0.06, 2);
     this.text(flash.text, w / 2, 26, col, 'center', 12);
+    if (flash.kind === 'failed') this.text('R 키로 다시 시작', w / 2, 44, '#e6ecff', 'center');
   }
 
   // ---------- 레벨 선택 ----------
@@ -1251,6 +1247,8 @@ export class Renderer {
     });
     const last = cells[cells.length - 1];
     this.text('방향키·Enter 또는 클릭', w / 2, last.y + last.h + 12, '#7d88ab', 'center', 12);
-    this.text('WASD 이동 · Shift 대시 · Space 정지(분석) · R 재시작 · Esc 레벨 선택 · M 소리', w / 2, last.y + last.h + 25, '#7d88ab', 'center', 12);
+    // 한 줄로는 화면보다 넓어 양 끝이 잘린다
+    this.text('WASD 이동 · Shift 대시 · Space 정지(분석)', w / 2, last.y + last.h + 27, '#7d88ab', 'center', 12);
+    this.text('R 재시작 · Esc 레벨 선택 · M 소리', w / 2, last.y + last.h + 40, '#7d88ab', 'center', 12);
   }
 }

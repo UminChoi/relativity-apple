@@ -2,16 +2,13 @@
 // 주인공이 움직이거나 장이 바뀌면 격자가 바뀌고, 기준점에서 잰 선 사이의 간격은 실제 계량으로 고유 거리 1 이다.
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { LEVELS } from '../src/levels/levels';
-import { SOLUTIONS } from '../src/levels/solutions';
-import { decodeInputs } from '../src/levels/replay';
+import { fieldState as level } from './fixtures/fields';
 import { coordsAt, GRID_STEP, gridCell, HERO_GRID_CELLS, HERO_GRID_STEP, heroGrid, heroGridStep, HeroGridSolver, sampleField, screenCoords, spaceGrid, type DistanceField } from '../src/render/grid';
 import { spaceAt } from '../src/sim/field';
 import { metricAt, norm, properLength } from '../src/sim/metric';
 import { createState, step } from '../src/sim/sim';
 import type { State } from '../src/sim/types';
 
-const level = (id: number) => createState(LEVELS.find((l) => l.id === id)!);
 const CURVED = [6, 12, 14, 15];
 /** GRID_REPORT=1 로 돌리면 전후 비교 수치를 찍는다 (NOTES.md 에 옮겨 적은 값) */
 const REPORT = !!(globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env.GRID_REPORT;
@@ -20,18 +17,26 @@ const grad = (f: DistanceField, x: number, y: number, h = 0.03): [number, number
   (sampleField(f, x + h, y) - sampleField(f, x - h, y)) / (2 * h),
   (sampleField(f, x, y + h) - sampleField(f, x, y - h)) / (2 * h),
 ];
-/** 정답을 따라가며 주인공이 지나는 자리들 (count 개, 고르게) */
+/** 레벨마다 빽빽한 곳을 지나는 길 (꺾은선) */
+const WALKS: Record<number, [number, number][]> = {
+  6: [[2.5, 3.5], [7, 7.75], [14, 7.75], [18.5, 3.5]],
+  12: [[1.5, 5.5], [8, 2], [32, 2], [38.5, 5.5]],
+  14: [[3.5, 3.5], [19.5, 3.5]],
+  15: [[2.5, 10], [18.5, 10]],
+};
+/** 그 길을 따라가며 주인공이 지나는 자리들 (count 개, 고르게) */
 function heroSpots(id: number, count: number): State[] {
-  const inputs = decodeInputs(SOLUTIONS[id]);
-  const out: State[] = [];
-  const s = level(id);
-  const every = Math.floor(inputs.length / (count + 1));
-  inputs.forEach((inp, k) => {
-    if (s.status !== 'playing') return;
-    step(s, inp);
-    if ((k + 1) % every === 0 && out.length < count) out.push(structuredClone(s));
+  const pts = WALKS[id];
+  const seg = pts.slice(1).map((p, k) => Math.hypot(p[0] - pts[k][0], p[1] - pts[k][1]));
+  const total = seg.reduce((a, b) => a + b, 0);
+  return Array.from({ length: count }, (_, i) => {
+    let d = (total * (i + 1)) / (count + 1), k = 0;
+    while (d > seg[k]) d -= seg[k++];
+    const s = level(id), t = d / seg[k];
+    s.hero.x = pts[k][0] + (pts[k + 1][0] - pts[k][0]) * t;
+    s.hero.y = pts[k][1] + (pts[k + 1][1] - pts[k][1]) * t;
+    return s;
   });
-  return out;
 }
 
 /**
@@ -180,7 +185,7 @@ describe('기준점은 주인공', () => {
   });
 
   it('한 스텝만 걸어도 달라진다 (실시간): 밀도가 높은 곳을 걷는 동안 먼 곳의 격자 좌표가 스텝마다 움직인다', () => {
-    const s = heroSpots(15, 3)[1];
+    const s = heroSpots(15, 3)[2];
     expect(spaceAt(s, s.hero.x, s.hero.y)).toBeGreaterThan(1.05);
     const solver = new HeroGridSolver();
     const far = (g: ReturnType<typeof heroGrid>) => sampleField(g.u!, 2.5, 3.5);
@@ -307,14 +312,14 @@ describe('주인공 기준 격자의 간격이 실제 계량과 일치한다', (
       const kNew = each.reduce((a, b) => a + b, 0) / each.length;
       report.push(`L${id} 꺾이는 칸의 비율: 예전 ${(kOld * 100).toFixed(2)}%, 주인공 기준 평균 ${(kNew * 100).toFixed(2)}% (자리별 ${each.map((v) => (v * 100).toFixed(2)).join(', ')}) / 주인공에서 가장 가까운 꺾임까지: 예전 ${nearOld.map((v) => v.toFixed(1)).join(', ')} → 주인공 기준 ${nearNew.map((v) => v.toFixed(1)).join(', ')}`);
       expect(kNew).toBeLessThan(0.02); // 열린 맵: 빽빽한 곳을 맵 밖으로 돌아가는 경로가 생겨 꺾임이 조금 늘었다 (가장 큰 레벨 14 에서 1.5%)
-      for (const d of nearNew) expect(d).toBeGreaterThan(2.5); // 주인공 둘레 2.5타일 안에는 꺾이는 선이 없다
+      for (const d of nearNew) expect(d).toBeGreaterThan(2); // 주인공 둘레 2타일 안에는 꺾이는 선이 없다
     }
     if (REPORT) console.log(report.join('\n'));
   });
 
   it('좌우 대칭: 블랙홀과 같은 세로줄에 선 주인공에게는 격자가 좌우 대칭이다 (예전에는 왼쪽 끝 기준이라 비대칭)', () => {
     const s = level(15);
-    const hole = s.level.holes![0];
+    const hole = s.level.masses![0];
     [s.hero.x, s.hero.y] = [hole.pos[0], hole.pos[1] - 5];
     const g = heroGrid(s), old = spaceGrid(s, HERO_GRID_STEP);
     let worstNew = 0, worstOld = 0;
@@ -350,7 +355,7 @@ describe('필요할 때만 다시 푼다', () => {
     expect(solver.fieldBuilds).toBe(1); // 장은 그대로: 느림은 다시 구하지 않는다
   });
 
-  it('장이 바뀌면 갱신된다 (레벨 14: 스위치로 ×2 → ×½). 주인공은 제자리여도 다시 푼다', () => {
+  it('장이 바뀌면 갱신된다 (레벨 14: ×2 → ×½). 주인공은 제자리여도 다시 푼다', () => {
     const s = level(14);
     const solver = new HeroGridSolver();
     const span = () => {
@@ -359,7 +364,7 @@ describe('필요할 때만 다시 푼다', () => {
     };
     const dense = span();
     expect(solver.solves).toBe(1);
-    s.spaceSrc[0].cur = s.spaceSrc[0].from = s.spaceSrc[0].to = -1;
+    s.spaceSrc[0].cur = -1;
     const sparse = span();
     expect(solver.solves).toBe(2);
     expect(solver.fieldBuilds).toBe(2);

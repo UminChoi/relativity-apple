@@ -94,14 +94,13 @@ describe('화면 보간', () => {
   it('직전 스텝과 현재 스텝 사이를 섞되 시뮬레이션 상태는 바꾸지 않는다', async () => {
     const { blendState, capturePose } = await import('../src/render/interp');
     const { step } = await import('../src/sim/sim');
-    const s = createState(LEVELS[4]); // 순찰 장애물이 있는 레벨 5
+    const s = createState(LEVELS[1]);
     for (let i = 0; i < 30; i++) step(s, { dx: 1, dy: 0 });
     const prev = capturePose(s);
     step(s, { dx: 1, dy: 0 });
     const frozen = JSON.stringify(s);
     const half = blendState(s, prev, 0.5);
     expect(half.hero.x).toBeCloseTo((prev.hx + s.hero.x) / 2, 12);
-    expect(half.patrols[0].y).toBeCloseTo((prev.patrols[0][1] + s.patrols[0].y) / 2, 12);
     expect(blendState(s, prev, 0).hero.x).toBe(prev.hx);
     expect(blendState(s, prev, 1)).toBe(s);
     expect(blendState(s, null, 0.3)).toBe(s);

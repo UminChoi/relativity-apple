@@ -9,7 +9,7 @@ import {
   properLength, properTime, properTimeAt, travelTime, type Sym2,
 } from '../src/sim/metric';
 import { createState, step } from '../src/sim/sim';
-import { boxSizeAt, heroSizeAt } from '../src/sim/world';
+import { fruitSizeAt, heroSizeAt } from '../src/sim/world';
 import { roomLevel } from './helpers';
 
 const level = roomLevel(40, 20, {
@@ -68,13 +68,13 @@ describe('장에서 만든 계량', () => {
     }
   });
 
-  it('주인공·상자의 좌표 크기 = 기준 크기 / S: 고유 길이로 잰 크기는 어디서나 같다', () => {
+  it('주인공·사과의 좌표 크기 = 기준 크기 / S: 고유 길이로 잰 크기는 어디서나 같다', () => {
     for (const [x, y] of [[3, 10], [10, 10], [13.5, 10], [22, 5], [19.2, 10]]) {
       const g = metricAt(s, x, y), size = heroSizeAt(s, x, y);
       expect(size).toBe(HERO_BASE_SIZE / spaceAt(s, x, y));
       expect(norm(g, size, 0)).toBeCloseTo(HERO_BASE_SIZE, 12);
       expect(norm(g, 0, size)).toBeCloseTo(HERO_BASE_SIZE, 12);
-      expect(boxSizeAt(s, { x, y, base: 1.3 }, x, y)).toBe(coordSize(g, 1.3));
+      expect(fruitSizeAt(s, x, y)).toBe(coordSize(g, 0.6));
     }
     expect(heroSizeAt(s, 10, 10)).toBe(0.4);
     expect(heroSizeAt(s, 22, 10)).toBe(1.6);
@@ -86,6 +86,8 @@ describe('장에서 만든 계량', () => {
         if (!dx && !dy) continue;
         const t = createState({ ...level, entities: [{ type: 'player', x, y }] });
         const g = metricAt(t, x, y);
+        const n = Math.hypot(dx, dy);
+        [t.hero.vx, t.hero.vy] = [(dx / n) * HERO_SPEED, (dy / n) * HERO_SPEED]; // 이미 그쪽으로 걷던 중 (관성은 따로 본다)
         step(t, { dx, dy });
         const mx = t.hero.x - x, my = t.hero.y - y;
         expect(norm(g, mx, my) / DT).toBeCloseTo(HERO_SPEED, 9);
@@ -126,6 +128,7 @@ describe('경로 적분', () => {
   it('걷는 시간 = 고유 길이 / 5 이고, 실제로 걸어 보면 그 시간이 걸린다', () => {
     const t = createState(level);
     const predicted = travelTime(t, 3, 10, 25, 10);
+    t.hero.vx = HERO_SPEED; // 이미 걷던 중
     let steps = 0;
     while (t.hero.x < 25 && steps < 5000) {
       step(t, { dx: 1, dy: 0 });
@@ -145,6 +148,7 @@ describe('경로 적분', () => {
     // 실제 시뮬레이션과 비교: 사과를 두고 걸어 본다
     const t = createState({ ...level, entities: [{ type: 'player', x: 20, y: 3 }, { type: 'apple', x: 3, y: 17, R: 100 }] });
     const predicted = clockAlong(t, 20, 3, 34, 3, 3, 17);
+    t.hero.vx = HERO_SPEED; // 이미 걷던 중
     while (t.hero.x < 34) step(t, { dx: 1, dy: 0 });
     expect(100 - t.fruits[0].fresh).toBeCloseTo(predicted, 1);
   });

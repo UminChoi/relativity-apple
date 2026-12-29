@@ -43,23 +43,17 @@ describe('시간 규칙', () => {
     expect(decayRate(heroT, appleT)).toBeCloseTo(expected, 9);
   });
 
-  it('씨앗·문·순찰 장애물도 각자 위치의 시계를 따른다', () => {
+  it('씨앗도 각자 위치의 시계를 따른다', () => {
     const lv = roomLevel(30, 7, {
       time: [{ shape: 'circle', pos: APPLE, size: 2, strength: 2, falloff: 2 }],
       entities: [
         { type: 'player', x: HERO[0], y: HERO[1] },
         { type: 'seed', x: APPLE[0], y: APPLE[1], G: 50, R: 50 },
-        { type: 'door', x: 26, y: 2, w: 1, h: 1, open: 50, closed: 50 },
-        { type: 'patrol', path: [[26.5, 4.5], [26.5, 5.5]], speed: 0.1 },
-        { type: 'door', x: 10, y: 3, w: 1, h: 1, open: 50, closed: 50 },
       ],
     });
     const s = createState(lv);
     for (let i = 0; i < 60; i++) step(s, { dx: 0, dy: 0 });
     expect(50 - s.fruits[0].growLeft).toBeCloseTo(2, 9);
-    expect(s.doors[0].clock).toBeCloseTo(2, 9);
-    expect(s.patrols[0].dist).toBeCloseTo(0.2, 9);
-    expect(s.doors[1].clock).toBeCloseTo(1, 9);
   });
 
   it('주인공이 시간이 빠른 쪽으로 갈수록 사과는 점점 천천히 썩는다', () => {

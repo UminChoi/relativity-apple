@@ -1,7 +1,7 @@
 // 개발용: 경유점 계획을 시뮬레이션으로 실행해 입력열을 만든다.
 // 실행 결과 입력열은 src/levels/solutions.ts 에 저장되고, 테스트는 저장된 입력열만 쓴다.
 import { createState, step } from '../src/sim/sim';
-import { DT, HERO_SPEED } from '../src/sim/constants';
+import { DT, HERO_INERTIA, HERO_SPEED } from '../src/sim/constants';
 import { spaceAt } from '../src/sim/field';
 import type { Input, Level, State } from '../src/sim/types';
 import { encodeInputs } from '../src/levels/replay';
@@ -37,7 +37,9 @@ export function runPlan(level: Level, plan: Action[], opts: { stopOnEnd?: boolea
       let last = [s.hero.x, s.hero.y];
       for (let k = 0; k < 4000; k++) {
         if (s.status !== 'playing') break outer;
-        const ex = a.to[0] - s.hero.x, ey = a.to[1] - s.hero.y;
+        // 지금 손을 떼면 미끄러져 멈출 자리를 기준으로 맞춘다
+        const glide = HERO_INERTIA / spaceAt(s, s.hero.x, s.hero.y);
+        const ex = a.to[0] - s.hero.x - s.hero.vx * glide, ey = a.to[1] - s.hero.y - s.hero.vy * glide;
         // 한 스텝 이동 거리의 절반보다 가까우면 도착으로 본다 (커졌을 때 왔다 갔다 하지 않도록)
         const t = Math.max(tol, (0.5 * HERO_SPEED * DT) / spaceAt(s, s.hero.x, s.hero.y));
         if (Math.abs(ex) <= t && Math.abs(ey) <= t) break;
